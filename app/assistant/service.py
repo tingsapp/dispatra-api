@@ -42,7 +42,7 @@ def ask(db, actor, question):
             'matched_counts': counts, 'records': [ref.model_dump() for ref in refs],
             'limited': plan.include_records and any(count > search.LIMIT for count in counts.values())}
         if ai and plan.include_records:
-            facts['workspace'] = search.workspace_context(db, actor, refs, question.message, observed, ui_context)
+            facts['workspace'] = search.workspace_context(db, actor, refs, question.message, observed, ui_context, query=plan.query)
         if ai:
             progress.step('Preparing a grounded answer.', 75, actor.organization_id)
             try:

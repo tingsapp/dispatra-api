@@ -9,7 +9,11 @@ from .schemas import AssistantReference
 
 LIMIT = 8
 STATUS_LABELS = {'NEW': 'New', 'ASSIGNED': 'Assigned', 'IN_PROGRESS': 'In progress', 'COMPLETED': 'Completed', 'CANCELLED': 'Cancelled'}
-DISPATCH_WORDS = re.compile(r'\b(who|driver|assign|take|availab|eligib|best|closest|nearest|recommend|free|why|can|fit|fits|match)\b', re.I)
+DISPATCH_WORDS = re.compile(
+    r'\b(who|driver|assign|unassign|take|availab|eligib|best|closest|nearest|recommend|free|why|can|fit|fits|match|'
+    r'auto|dispatch|problem|issue|stuck|delay|late|wait|wrong|fail|error|broken|happen|open|closed|hour|schedul|status|route|work)',
+    re.I,
+)
 
 
 def company_settings(db, org):
@@ -39,6 +43,7 @@ def tokens(term):
 def overview(db, org):
     from app.models import now
     from app.operations.monitor_day import day_bounds
+    from . import diagnostics, knowledge
     settings = company_settings(db, org)
     zone = settings_zone(settings)
     observed = now()
@@ -49,8 +54,20 @@ def overview(db, org):
         Order.scheduled_at >= start, Order.scheduled_at < end, Order.status != 'CANCELLED').group_by(Order.status)).all())
     on_duty = db.scalar(select(func.count(func.distinct(DutySession.driver_id))).where(
         DutySession.organization_id == org, DutySession.ended_at.is_(None))) or 0
+    config, settings_updated_at = diagnostics.load_config(db, org)
+    company_status = diagnostics.company_dispatch_status(db, org, observed, config, settings_updated_at)
+    agents = knowledge.public_agents_health(knowledge.agents_health(db, org, observed), zone)
     return {'time_zone': str(zone), 'today': observed.astimezone(zone).date().isoformat(),
+        'local_time': company_status['local_time'],
+        'company_open': company_status['company_open'],
+        'closed_reason': company_status['closed_reason'],
+        'today_hours': company_status['today_hours'],
+        'next_open_at': company_status['next_open_at'],
         'dispatch_mode': 'AUTO' if settings.get('dispatch_mode') == 'AUTO' else 'MANUAL',
+        'auto_dispatch_worker_status': company_status['worker']['status'],
+        'agents_health': {k: v['status'] for k, v in agents.items()},
+        'company_settings': knowledge.company_settings_summary(config, observed, zone),
+        'schedule': knowledge.schedule_and_performance(db, org, observed, config, zone),
         'orders_by_status': statuses, 'total_orders': sum(statuses.values()),
         'today_orders_by_status': today_statuses, 'today_total_orders': sum(today_statuses.values()),
         'registered_drivers': db.scalar(select(func.count()).select_from(Driver).where(Driver.organization_id == org, Driver.archived_at.is_(None))),
@@ -140,7 +157,8 @@ def _order_detail(db, org, row, zone, current_estimates, timing):
     stop_part = joined[:900] + (' [Additional stop details omitted; open the order.]' if len(joined) > 900 else '')
     detail = f'{STATUS_LABELS[row.status]} · {assigned_text} · {_price_text(row)} · {row.booking.get("shipper", {}).get("name", "")} · {row.scheduled_at.astimezone(zone).strftime("%b %d, %Y %H:%M %Z")} · {stop_part}{issue_text}'
     if row.route_id and row.status == 'IN_PROGRESS':
-        detail += timing(current_estimates().get(row.route_id), {str(stop.id) for stop in stops})
+        labels = {str(s.id): f'{"Pickup" if s.kind == "PICKUP" else "Drop-off"} ({(s.data.get("address") or {}).get("text", "")[:45]})' for s in stops}
+        detail += timing(current_estimates().get(row.route_id), labels)
     return detail
 
 
@@ -187,11 +205,18 @@ def collect(db, org, plan):
             estimates = collect_estimates(db, org, routes, observed)
         return estimates
 
-    def timing(estimate, stop_ids=None):
-        predictions = [p for p in estimate['stops'] if stop_ids is None or p['stop_id'] in stop_ids] if estimate else []
+    def timing(estimate, stop_labels=None):
+        def _fmt_ts(value):
+            try: return datetime.fromisoformat(value).astimezone(zone).strftime('%-I:%M %p %Z')
+            except (ValueError, TypeError): return str(value)
+        predictions = [p for p in estimate['stops'] if stop_labels is None or p['stop_id'] in stop_labels] if estimate else []
         if not predictions: return ' · No current qualified traffic ETA is available.'
-        text = ''.join(f' · Stop {p["stop_id"]} ETA {p["eta"]}; traffic delay {round(p["traffic_added_seconds"] / 60, 1)} min' for p in predictions[:3])
-        text += f'; {estimate["source"]}, observed {estimate["observed_at"]}'
+        parts_out = []
+        for idx, p in enumerate(predictions[:3], 1):
+            name = stop_labels.get(p['stop_id']) if isinstance(stop_labels, dict) else f'Stop {idx}'
+            parts_out.append(f' · {name} ETA {_fmt_ts(p["eta"])}; traffic delay {round(p["traffic_added_seconds"] / 60, 1)} min')
+        text = ''.join(parts_out)
+        text += f'; {estimate["source"]}, observed {_fmt_ts(estimate["observed_at"])}'
         if len(predictions) > 3: text += ' · Additional stop estimates omitted; open Monitor.'
         return text
 
@@ -271,38 +296,54 @@ def selected_hint(db, org, ui_context):
     return 'Currently open on Monitor (hint only): ' + ', '.join(parts)
 
 
-def _candidate_snapshot(db, actor, refs, question_text, ui_context):
-    from types import SimpleNamespace
-    from app.models import now
-    from . import actions
-    if not DISPATCH_WORDS.search(question_text or ''): return None
+def _entity_diagnostics_context(db, actor, refs, question_text, observed, ui_context, config, company_status, zone, query=''):
+    """Attach deep diagnostics for targeted Order/Driver/Vehicle/Shipper, archived fallback, or unassigned batch."""
+    from . import diagnostics, knowledge
+    org = actor.organization_id
+    extra = {}
     order_refs = [ref for ref in refs if ref.kind == 'ORDER']
-    target_id = UUID(order_refs[0].id) if len(order_refs) == 1 else getattr(ui_context, 'selected_order_id', None)
-    if not target_id: return None
-    order = db.scalar(select(Order).where(Order.organization_id == actor.organization_id, Order.id == target_id, Order.archived_at.is_(None)))
-    if order is None or order.status != 'NEW': return None
-    from app.dispatch.candidates import blocker, evaluate
-    block = blocker(order)
-    if block:
-        return {'order_number': order.number, 'blocker': actions.friendly(block, SimpleNamespace(name='The driver')), 'eligible': [], 'excluded': []}
-    cands, excl = evaluate(db, actor, order, road=False)
-    window_issue = stop_window_problem(order, company_zone(db, actor.organization_id), now()) if not cands else None
-    return {
-        'order_number': order.number, 'blocker': window_issue,
-        'eligible': [{'driver_name': c['driver_name'], 'vehicle_name': c['vehicle_name'], 'extra_minutes': c['metrics']['extra_minutes'],
-            'deadhead_km': c['metrics']['deadhead_km'], 'live_insertion': c['metrics']['live_insertion'], 'summary': c['facts'][:3]} for c in cands[:5]],
-        'excluded': [{'driver_name': e['driver_name'], 'reason': actions.friendly(e['reason'], SimpleNamespace(name=e['driver_name']))} for e in excl[:8]],
-    }
+    target_order_id = UUID(order_refs[0].id) if len(order_refs) == 1 else getattr(ui_context, 'selected_order_id', None)
+    if target_order_id:
+        order = db.scalar(select(Order).where(Order.organization_id == org, Order.id == target_order_id, Order.archived_at.is_(None)))
+        if order is not None:
+            diagnosis = diagnostics.diagnose_order(db, actor, order, observed, config=config, company_status=company_status, include_candidates=True)
+            extra['order_diagnosis'] = diagnosis
+            if order.status == 'NEW' and diagnosis.get('candidates') is not None:
+                extra['dispatch_candidates'] = diagnosis['candidates']
+    elif DISPATCH_WORDS.search(question_text or '') or order_refs:
+        batch = diagnostics.diagnose_unassigned_batch(db, actor, refs, observed, config=config, company_status=company_status)
+        if batch: extra['unassigned_order_diagnoses'] = batch
+    if not order_refs and (query or '').strip():
+        archived = knowledge.archived_order_lookup(db, org, query, zone)
+        if archived: extra['archived_orders'] = archived
+
+    driver_refs = [ref for ref in refs if ref.kind == 'DRIVER']
+    target_driver_id = UUID(driver_refs[0].id) if len(driver_refs) == 1 else getattr(ui_context, 'selected_driver_id', None)
+    if target_driver_id:
+        drv = db.scalar(select(Driver).where(Driver.organization_id == org, Driver.id == target_driver_id, Driver.archived_at.is_(None)))
+        if drv is not None: extra['driver_diagnosis'] = knowledge.diagnose_driver(db, org, drv, observed, zone)
+
+    veh_refs = [ref for ref in refs if ref.kind == 'VEHICLE']
+    if len(veh_refs) == 1:
+        veh = db.scalar(select(Vehicle).where(Vehicle.organization_id == org, Vehicle.id == UUID(veh_refs[0].id), Vehicle.archived_at.is_(None)))
+        if veh is not None: extra['vehicle_diagnosis'] = knowledge.diagnose_vehicle(db, org, veh, zone)
+
+    ship_refs = [ref for ref in refs if ref.kind == 'SHIPPER']
+    if len(ship_refs) == 1:
+        ship = db.scalar(select(Shipper).where(Shipper.organization_id == org, Shipper.id == UUID(ship_refs[0].id), Shipper.archived_at.is_(None)))
+        if ship is not None: extra['shipper_diagnosis'] = knowledge.diagnose_shipper(db, org, ship, zone)
+    return extra
 
 
-def workspace_context(db, actor, refs, question_text, observed, ui_context=None):
-    """Bounded operational snapshot: today's totals, Needs Attention, waiting requests, config and dispatch candidates."""
+def workspace_context(db, actor, refs, question_text, observed, ui_context=None, query=''):
+    """Bounded operational snapshot across orders, fleet, schedule, settings, catalog, integrations, quotes, inbox and diagnostics."""
     from app.operations.reporting import open_attention
-    from app.connectors.models import Connection
-    from app.connectors.catalog import BY_ID
-    from . import records
+    from . import diagnostics, knowledge, records
     org = actor.organization_id
     briefing = daily_briefing(db, org, observed)
+    config, settings_updated_at = diagnostics.load_config(db, org)
+    zone = diagnostics.config_zone(config)
+    company_status = diagnostics.company_dispatch_status(db, org, observed, config, settings_updated_at)
     open_orders, attention = open_attention(db, org, observed)
     issues = records.open_issues(db, org)[:10]
     issue_nums = dict(db.execute(select(Order.id, Order.number).where(Order.organization_id == org,
@@ -312,30 +353,30 @@ def workspace_context(db, actor, refs, question_text, observed, ui_context=None)
         for row in rows:
             if row['hidden'] or len(alerts) >= 15: continue
             alerts.append({'order_number': open_orders[order_id].number, 'kind': row['key'].lower(), 'description': row['description'][:140]})
-    emails, tms_rows = records.open_requests(db, org, limit=8)
-    requests = ([{'kind': 'email', 'sender': r.from_name or r.from_address, 'subject': (r.subject or '(no subject)')[:80], 'status': r.status.replace('_', ' ').lower()} for r in emails]
-        + [{'kind': 'tms', 'external_id': r.external_id, 'status': r.status.replace('_', ' ').lower()} for r in tms_rows])
-    catalog = db.execute(select(Catalog.kind, Catalog.code, Catalog.data['name'].astext).where(
-        Catalog.organization_id == org, Catalog.active.is_(True))).all()
-    cards = db.scalars(select(RateCard.data['name'].astext).where(RateCard.organization_id == org, RateCard.active.is_(True))).all()
-    conns = db.execute(select(Connection.provider, Connection.status).where(Connection.organization_id == org)).all()
+    requests = knowledge.waiting_requests_detail(db, org, zone)
+    catalog_info = knowledge.catalog_and_rates(db, org)
+    integrations = knowledge.integrations_health(db, org, zone)
     snapshot = {
         'today': briefing.model_dump(),
-        'needs_attention': {'total_shown': len(alerts), 'items': alerts, 'waiting_requests_count': records.waiting_requests(db, org), 'waiting_requests': requests[:8]},
+        'schedule': knowledge.schedule_and_performance(db, org, observed, config, zone),
+        'company_settings': knowledge.company_settings_summary(config, observed, zone),
+        'auto_dispatch': diagnostics.public_company_status(company_status),
+        'agents_health': knowledge.public_agents_health(knowledge.agents_health(db, org, observed), zone),
+        'fleet_summary': knowledge.fleet_summary(db, org, observed, zone),
+        'needs_attention': {'total_shown': len(alerts), 'items': alerts, 'waiting_requests_count': records.waiting_requests(db, org), 'waiting_requests': requests},
+        'recent_quotes': knowledge.recent_quotes(db, org, observed, zone),
+        'inbox_summary': knowledge.inbox_summary(db, actor, zone),
+        'integrations': integrations,
         'config': {
             'dispatch_mode': briefing.dispatch_mode,
-            'services': [name or code for k, code, name in catalog if k == 'SERVICE'],
-            'accessorials': [name or code for k, code, name in catalog if k == 'ACCESSORIAL'],
-            'vehicle_types': [name or code for k, code, name in catalog if k == 'VEHICLE_TYPE'],
-            'package_types': [name or code for k, code, name in catalog if k == 'PACKAGE_TYPE'],
-            'rate_cards': list(cards),
-            'connectors': [{'name': BY_ID[p].name if p in BY_ID else p, 'status': s.lower()} for p, s in conns],
-            'tms_configured': records.company_record(db, org, 'TMS') is not None,
-            'mailbox_configured': records.company_record(db, org, 'MAILBOX') is not None,
+            **catalog_info,
+            'connectors': integrations.get('connectors', []),
+            'tms_configured': integrations.get('external_tms', {}).get('configured', False),
+            'mailbox_configured': integrations.get('order_mailbox', {}).get('configured', False),
         },
     }
     if sel := _selected_label(db, org, ui_context): snapshot['selected_on_monitor'] = sel
-    if cand := _candidate_snapshot(db, actor, refs, question_text, ui_context): snapshot['dispatch_candidates'] = cand
+    snapshot.update(_entity_diagnostics_context(db, actor, refs, question_text, observed, ui_context, config, company_status, zone, query=query))
     return snapshot
 
 
