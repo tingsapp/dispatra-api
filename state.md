@@ -1,3 +1,6 @@
+Published 2026-12-01T02:43Z as deadline_reason_20261201: API cbf9e7a (a passed or pre-pickup stop deadline is one Order-level refusal with its company-local time for recommendations, manual and AUTO assignment; AUTO skips such Orders; chat shares the helper; 4 app files, 2 tests; hash-checked against 1ab03a7, no drift). No migration (0078); all 13 services restarted. Checks: unit gate 162/162 (on-host candidate 162/162), PostgreSQL test_dispatch_agent set 5/5; live Recommendation for DTO-8371 shows "Drop-off deadline (Nov 30, 3:00 PM MST) has already passed…". Backup /var/backups/dispatra/deadline-reason-20261201T024226Z; stage ../work/deadline-reason-release-20261201.
+
+
 Published 2026-12-01T02:33Z as vehicle_postal_20261201: web 6d94fd9 only (vehicle parking address must include a postal or ZIP code); no API files, migration or restart; previous assets kept. Deploy checked the served bundles carry the new message and hint. Backup /var/backups/dispatra/vehicle-postal-20261201T023351Z; previous web /opt/dispatra/.web-vehicle-postal-old-957d1af3-e4a8-44ca-b396-3789b3decefa; stage ../work/vehicle-postal-release-20261201.
 
 
