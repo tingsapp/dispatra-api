@@ -133,6 +133,21 @@ class PrepareTests(unittest.TestCase):
         self.assertIn('Drop-off deadline', problem)
         self.assertIn('earlier than the scheduled pickup', problem)
 
+    def test_passed_deadline_blocks_dispatch_with_a_local_time(self):
+        from zoneinfo import ZoneInfo
+        from app.dispatch.candidates import blocker
+        observed = now()
+        order = SimpleNamespace(status='NEW', number='DTO-8371', scheduled_at=observed - timedelta(hours=9),
+            pricing={'status': 'PRICED', 'expires_at': (observed + timedelta(days=7)).isoformat()},
+            facts={'stops': [{'kind': 'PICKUP', 'window_end': None}, {'kind': 'DROPOFF', 'window_end': (observed - timedelta(hours=4)).isoformat()}]})
+        reason = blocker(order, ZoneInfo('America/Vancouver'))
+        self.assertIn('Drop-off deadline', reason)
+        self.assertIn('has already passed', reason)
+        self.assertRegex(reason, r'\d:\d\d [AP]M [A-Z]{3,4}\)')
+        self.assertIsNone(blocker(order))  # without the company zone only commercial checks run
+        order.facts['stops'][1]['window_end'] = (observed + timedelta(hours=1)).isoformat()
+        self.assertIsNone(blocker(order, ZoneInfo('America/Vancouver')))
+
 
 class MovableTests(unittest.TestCase):
     def test_locked_or_shared_routes_cannot_move(self):

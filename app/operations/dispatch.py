@@ -1,5 +1,6 @@
 from .road_profiles import vehicle_data
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from uuid import UUID
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -7,7 +8,7 @@ from sqlalchemy import select, delete, or_
 from app.models import User, now
 from app.services import audit
 from .models import Order, Driver, Vehicle, Route, RouteStop, OrderStop, DutySession
-from .common import record, company_lock, version, changed, command, dump
+from .common import record, company_lock, version, changed, command, dump, settings
 from .routing import optimize
 
 
@@ -154,11 +155,33 @@ def mergeable_route(db, actor, driver, vehicle, lock=False, allow_live=False):
     raise HTTPException(409, 'Driver’s route is locked or underway. Finish it first.')
 
 
+def deadline_problem(order, zone, at):
+    """Why no driver can take this unassigned Order: a stop deadline already passed or set before its pickup, or None."""
+    earliest = max(order.scheduled_at, at)
+    for stop in (order.facts or {}).get('stops', ()):
+        if not stop.get('window_end'): continue
+        try: end = datetime.fromisoformat(stop['window_end'])
+        except ValueError: continue
+        if end >= earliest: continue
+        kind = 'Pickup' if stop.get('kind') == 'PICKUP' else 'Drop-off'
+        end_text = end.astimezone(zone).strftime('%b %-d, %-I:%M %p %Z')
+        if end < order.scheduled_at:
+            return (f'{kind} deadline ({end_text}) is earlier than the scheduled pickup '
+                f'({order.scheduled_at.astimezone(zone).strftime("%b %-d, %-I:%M %p %Z")}). Change the {kind.lower()} time to assign this order.')
+        return f'{kind} deadline ({end_text}) has already passed, so no driver can make it. Change the {kind.lower()} time to assign this order.'
+    return None
+
+
+def company_zone(db, actor):
+    return ZoneInfo(settings(db, actor)[1].time_zone)
+
+
 def assign(db, actor, identity, data, key):
     def run():
         company_lock(db, actor)
         order = record(db, Order, actor, identity, True); version(order, data.version)
         if order.status != 'NEW': raise HTTPException(409, 'Only unassigned Orders can be assigned.')
+        if problem := deadline_problem(order, company_zone(db, actor), now()): raise HTTPException(409, problem)
         driver = record(db, Driver, actor, data.driver_id, True)
         vehicle = record(db, Vehicle, actor, data.vehicle_id, True)
         if data.route_id:

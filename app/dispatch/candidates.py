@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app.models import now
 from app.operations.common import settings
-from app.operations.dispatch import mergeable_route, plan_route
+from app.operations.dispatch import mergeable_route, plan_route, deadline_problem
 from app.operations.live_dispatch import fixes
 from app.operations.models import Driver, Order, Vehicle, DutySession
 from .geography import km, movement, delivery_zone, morning_zone
@@ -21,11 +21,12 @@ def position(db, actor, driver, vehicle):
     return None, None
 
 
-def blocker(order):
+def blocker(order, zone=None):
+    """Order-level refusal before any driver is checked; `zone` (company time zone) also checks passed stop deadlines."""
     if order.status != 'NEW': return 'Only unassigned Orders can be dispatched.'
     if order.pricing.get('status') != 'PRICED': return 'Order needs pricing review before assignment.'
     if datetime.fromisoformat(order.pricing['expires_at']) < now(): return 'Order quote has expired; reprice it before assignment.'
-    return None
+    return deadline_problem(order, zone, now()) if zone is not None else None
 
 
 def wait_minutes(plan, orders):

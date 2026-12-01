@@ -7,6 +7,7 @@ transactions, and any provider failure falls back to the rule ranking instead of
 """
 from collections import Counter
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -89,7 +90,7 @@ def view(row):
 
 def suggest(db, user, order_id, refresh=False):
     order = record(db, Order, user, order_id)
-    reason = blocker(order)
+    reason = blocker(order, dispatch.company_zone(db, user))
     if reason: raise HTTPException(409, reason)
     previous = latest(db, user.organization_id, order.id)
     if not refresh and previous and previous.order_version == order.version and previous.status == 'SUGGESTED' and now() - previous.created_at < REUSE:
@@ -173,8 +174,10 @@ def due(organization_id, limit=100):
         orders = db.scalars(select(Order).where(Order.organization_id == organization_id, Order.status == 'NEW',
             Order.pricing['status'].astext == 'PRICED', Order.scheduled_at < day_bounds(config, now())[1])
             .order_by(Order.scheduled_at).limit(limit * 3)).all()
-        result = []
+        result, zone = [], ZoneInfo(config.time_zone)
         for order in orders:
+            # A passed stop deadline cannot be met by any driver: skip it rather than re-plan it every cycle.
+            if blocker(order, zone): continue
             previous = latest(db, organization_id, order.id)
             if previous and previous.order_version == order.version:
                 if previous.status == 'ASSIGNED': continue
@@ -190,7 +193,7 @@ def dispatch_order(organization_id, order_id, planned_driver=None):
         context(db, organization_id)
         if not db.get(Organization, organization_id).active or settings(db, agent)[1].dispatch_mode != 'AUTO': return None
         order = db.scalar(select(Order).where(Order.organization_id == organization_id, Order.id == order_id))
-        if order is None or blocker(order): return None
+        if order is None or blocker(order, dispatch.company_zone(db, agent)): return None
         previous = latest(db, organization_id, order.id)
         repeat = previous is not None and previous.order_version == order.version and previous.status == 'NO_CANDIDATE'
         version, candidates, excluded = order.version, *evaluate(db, agent, order)

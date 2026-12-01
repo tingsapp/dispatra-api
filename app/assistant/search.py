@@ -125,19 +125,8 @@ def _stop_text(stop, zone):
 
 def stop_window_problem(order, zone, observed):
     """Plain-language explanation when an Order's pickup or drop-off deadline is already past or before pickup."""
-    earliest = max(order.scheduled_at, observed)
-    for stop in (order.facts or {}).get('stops', ()):
-        if not stop.get('window_end'): continue
-        try: end = datetime.fromisoformat(stop['window_end'])
-        except ValueError: continue
-        if end < earliest:
-            kind = 'Pickup' if stop.get('kind') == 'PICKUP' else 'Drop-off'
-            end_text = end.astimezone(zone).strftime('%b %-d, %-I:%M %p %Z')
-            if end < order.scheduled_at:
-                sched_text = order.scheduled_at.astimezone(zone).strftime('%b %-d, %-I:%M %p %Z')
-                return f'{kind} deadline ({end_text}) is earlier than the scheduled pickup ({sched_text}). Update the {kind.lower()} window first.'
-            return f'{kind} deadline ({end_text}) has already passed. Update the {kind.lower()} window first.'
-    return None
+    from app.operations.dispatch import deadline_problem
+    return deadline_problem(order, zone, observed)
 
 
 def _order_detail(db, org, row, zone, current_estimates, timing):
