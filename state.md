@@ -1,3 +1,8 @@
+Published 2026-12-01T02:19Z as pickup_zone_20261201: API 0e960ea (morning zone from the first pickup, chat assignment_decision; 8 app files, openapi.json, 3 tests; hash-checked against d07adaa, no drift); client b6cc27c and driver 581b1a0 types committed only. No migration (0078); all 13 services restarted. Backup /var/backups/dispatra/pickup-zone-20261201T021827Z; stage ../work/pickup-zone-release-20261201.
+Follow-ups (dispatra-api restart only): pickup_zone_chat_20261201 a3f45a9 (a typed order number targets the chat diagnosis), pickup_zone_label_20261201 575eb66 (chat names the zone basis; decisions before 02:19Z used the first drop-off). On-host unit gate candidate 161/161; live /ready ok, no API errors; live chat now explains DTO-8371 from the saved ranking.
+2026-12-01 Spec d3cc417: vehicle parking postal code places the vehicle in a morning zone (API already required a parking address with a valid postal code on create).
+
+
 2026-11-30 Morning zone now comes from the Order's first pickup postal code, not the drop-off (`geography.morning_zone`); several zone vehicles and the no-zone/out-of-zone fallback keep the distance-led score. Dispatcher chat gets `order_diagnosis.assignment_decision` (ranking rule, chosen driver, each candidate's zone tier, score, added driving, distance to pickup, GPS/parking start) and a prompt rule to answer "why this driver" from it. openapi.json, client and driver schema.d.ts regenerated (driver also caught up on the live chat context types).
 Checks: test_assistant_diagnostics_unit + unit/test_morning_zone 30/30, tests/unit 74/74 (test_regions.py already fails on import of the retired DispatchZone); PostgreSQL test_dispatch_agent morning-zone set 3/3 on dispatra_events_test. Not deployed.
 
