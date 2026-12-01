@@ -300,5 +300,20 @@ class AssignmentDecisionTests(unittest.TestCase):
             ('Naqib', 'parks outside pickup zone', 24.12, 1.4, 'vehicle parking address'))
 
 
+class NamedOrderTests(unittest.TestCase):
+    def test_order_number_typed_in_any_case_targets_that_order(self):
+        from app.assistant import search
+        identity = uuid4()
+        class Rows:
+            def __init__(self, rows): self.rows, self.calls = rows, 0
+            def scalars(self, query): self.calls += 1; return iter(self.rows)
+        self.assertEqual(search._named_order(Rows([identity]), ORG, 'why maya? who assigned order dto-8371'), identity)
+        self.assertIsNone(search._named_order(Rows([identity, uuid4()]), ORG, 'DTO-8371 or DTO-8372'))
+        self.assertIsNone(search._named_order(Rows([]), ORG, 'DTO-9999'))
+        untouched = Rows([identity])
+        self.assertIsNone(search._named_order(untouched, ORG, 'why Maya and not Naqib?'))
+        self.assertEqual(untouched.calls, 0)
+
+
 if __name__ == '__main__': unittest.main()
 

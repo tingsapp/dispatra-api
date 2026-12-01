@@ -296,13 +296,24 @@ def selected_hint(db, org, ui_context):
     return 'Currently open on Monitor (hint only): ' + ', '.join(parts)
 
 
+def _named_order(db, org, text):
+    """The one Order whose number the dispatcher typed (any case), when the search plan did not single it out."""
+    from .changes import ORDER_NUMBER_PATTERN
+    numbers = set(ORDER_NUMBER_PATTERN.findall((text or '').upper()))
+    if not numbers: return None
+    found = list(db.scalars(select(Order.id).where(Order.organization_id == org, Order.archived_at.is_(None),
+        func.upper(Order.number).in_(numbers)).limit(2)))
+    return found[0] if len(found) == 1 else None
+
+
 def _entity_diagnostics_context(db, actor, refs, question_text, observed, ui_context, config, company_status, zone, query=''):
     """Attach deep diagnostics for targeted Order/Driver/Vehicle/Shipper, archived fallback, or unassigned batch."""
     from . import diagnostics, knowledge
     org = actor.organization_id
     extra = {}
     order_refs = [ref for ref in refs if ref.kind == 'ORDER']
-    target_order_id = UUID(order_refs[0].id) if len(order_refs) == 1 else getattr(ui_context, 'selected_order_id', None)
+    target_order_id = UUID(order_refs[0].id) if len(order_refs) == 1 else (
+        _named_order(db, org, question_text) or getattr(ui_context, 'selected_order_id', None))
     if target_order_id:
         order = db.scalar(select(Order).where(Order.organization_id == org, Order.id == target_order_id, Order.archived_at.is_(None)))
         if order is not None:
