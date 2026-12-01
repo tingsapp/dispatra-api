@@ -206,15 +206,15 @@ def booked_yesterday(order, card=None):
             {'id': order['id'], 'card': json.dumps(card)})
 
 
-def test_morning_zone_priced_orders_prefer_vehicles_parked_in_the_rate_card_zone(fleet):
+def test_morning_zone_priced_orders_prefer_vehicles_parked_in_the_pickup_zone(fleet):
     w = fleet; client = w['client']
     central = new_order(w); booked_yesterday(central, ZONE_CARD)
     payload = booking(w['shipper']['id'], w['service'], w['type_id'])
-    payload['stops'][1]['address'] = address(city='North Vancouver', postal='V7L 1A1', lat=49.32, lng=-123.07)
+    payload['stops'][0]['address'] = address(city='North Vancouver', postal='V7L 1A1', lat=49.32, lng=-123.07)
     north = check(post(client, BASE + '/orders', payload), 201); booked_yesterday(north, ZONE_CARD)
-    # Dana's van parks in V5Y: home zone for the Central Order, fallback only for the North one.
+    # Dana's van parks in V5Y: home zone for the Central pickup, fallback only for the North pickup even though it delivers to Central.
     first = check(suggest(client, central))['candidates'][0]
-    assert first['metrics']['home_zone_match'] is True and 'Vehicle parks in Central' in first['facts'][0]
+    assert first['metrics']['home_zone_match'] is True and 'Vehicle parks in the pickup zone Central' in first['facts'][0]
     fallback = check(suggest(client, north))['candidates'][0]
     assert fallback['driver_id'] == w['driver']['id'] and fallback['metrics']['home_zone_match'] is False
     fixed = new_order(w); booked_yesterday(fixed)  # Fixed-price card: distance rules only

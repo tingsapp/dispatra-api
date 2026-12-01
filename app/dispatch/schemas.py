@@ -10,7 +10,7 @@ class CandidateMetrics(BaseModel):
     zone: str | None = None
     zone_match: bool = False
     home_zone_match: bool | None = Field(default=None,
-        description='Morning pass for a Zone Rate Card Order: whether the vehicle parks in its delivery zone; null when the rule does not apply')
+        description='Morning pass for a Zone Rate Card Order: whether the vehicle parks in the zone of its first pickup; null when the rule does not apply')
     direction: str = 'UNKNOWN'
     worked_minutes: float = 0
     remaining_minutes: float = 0

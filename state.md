@@ -1,3 +1,7 @@
+2026-11-30 Morning zone now comes from the Order's first pickup postal code, not the drop-off (`geography.morning_zone`); several zone vehicles and the no-zone/out-of-zone fallback keep the distance-led score. Dispatcher chat gets `order_diagnosis.assignment_decision` (ranking rule, chosen driver, each candidate's zone tier, score, added driving, distance to pickup, GPS/parking start) and a prompt rule to answer "why this driver" from it. openapi.json, client and driver schema.d.ts regenerated (driver also caught up on the live chat context types).
+Checks: test_assistant_diagnostics_unit + unit/test_morning_zone 30/30, tests/unit 74/74 (test_regions.py already fails on import of the retired DispatchZone); PostgreSQL test_dispatch_agent morning-zone set 3/3 on dispatra_events_test. Not deployed.
+
+
 Published 2026-11-30T13:15:26Z as chat_diagnostics_20261130: API 1ba0fde (comprehensive dispatcher chat diagnostics & workspace knowledge; app/assistant/diagnostics.py, knowledge.py, search.py, service.py, provider.py, tests/test_assistant_diagnostics_unit.py, hash-checked against 6d67679, no drift). No migration (0078); only dispatra-api.service restarted; web 748aa06 & driver 2879b5e unchanged. Backup /var/backups/dispatra/chat-diagnostics-20261130T131442Z; stage ../work/chat-diagnostics-release-20261130.
 Checks: on-host unit gate live 144/144, candidate 157/157; live /ready & /api/v1/availability ok, file hashes verified, read-only live RLS check on DTO-8371 ok, no API errors.
 

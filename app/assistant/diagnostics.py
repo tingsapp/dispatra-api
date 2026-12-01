@@ -177,15 +177,46 @@ def _latest_decisions(db, org, order_id) -> tuple[DispatchDecision | None, Dispa
     return latest, latest_auto
 
 
+def _assigning_decision(db, org, order_id) -> DispatchDecision | None:
+    if db is None: return None
+    return db.scalar(select(DispatchDecision).where(DispatchDecision.organization_id == org, DispatchDecision.order_id == order_id,
+        DispatchDecision.status == 'ASSIGNED').order_by(DispatchDecision.created_at.desc(), DispatchDecision.id.desc()).limit(1))
+
+
 def _decision_view(row: DispatchDecision, order_version: int, zone: ZoneInfo) -> dict:
     excluded = [
         {'driver_name': item.get('driver_name') or 'Driver', 'reason': _friendly(str(item.get('reason', '')), item.get('driver_name') or 'Driver')}
         for item in (row.excluded or [])[:8]
     ]
+    chosen = next((c.get('driver_name') for c in row.candidates or [] if row.driver_id and c.get('driver_id') == str(row.driver_id)), None)
     return {
         'mode': row.mode, 'status': row.status, 'matches_current_version': row.order_version == order_version,
-        'at': format_local(row.created_at, zone), 'ranked_by': row.ranked_by,
+        'at': format_local(row.created_at, zone), 'ranked_by': row.ranked_by, 'chosen_driver': chosen,
         'summary': row.summary or '', 'error_code': row.error_code, 'excluded': excluded,
+        'ranking_rule': RANKING_RULE, 'ranking': [_ranked_candidate(c, index, row) for index, c in enumerate((row.candidates or [])[:6], 1)],
+    }
+
+
+RANKING_RULE = ('Recorded order, first wins: (1) morning zone pass only - a vehicle parked in the zone of the Order\'s first pickup '
+    'ranks ahead of every vehicle parked outside it, however far; (2) within the same zone tier, joining an existing route '
+    'that adds no more time than a new route; (3) lowest score (added driving including the trip to the pickup, wait time, '
+    'delivery-area grouping, workload, vehicle type fit). Start positions use live GPS under 2 minutes old, otherwise the '
+    'vehicle parking address.')
+
+
+def _ranked_candidate(candidate: dict, rank: int, row: DispatchDecision) -> dict:
+    """One recorded candidate with the facts that decided its place; no addresses or contact details."""
+    metrics = candidate.get('metrics') or {}
+    zone_match = metrics.get('home_zone_match')
+    return {
+        'rank': rank, 'driver_name': candidate.get('driver_name'), 'vehicle_name': candidate.get('vehicle_name'),
+        'chosen': bool(row.driver_id) and candidate.get('driver_id') == str(row.driver_id),
+        'morning_zone': None if zone_match is None else 'parks in pickup zone' if zone_match else 'parks outside pickup zone',
+        'score': candidate.get('score'), 'added_driving_minutes': metrics.get('extra_minutes'),
+        'distance_to_pickup_km': metrics.get('deadhead_km'),
+        'start_position': {'GPS': 'live GPS', 'PARKING': 'vehicle parking address'}.get(metrics.get('position'), metrics.get('position')),
+        'joins_route_with_orders': metrics.get('route_orders') or 0, 'reason': (candidate.get('reason') or '')[:200],
+        'facts': [str(f)[:160] for f in (candidate.get('facts') or [])[:6]],
     }
 
 
@@ -516,6 +547,9 @@ def diagnose_order(db, actor, order, observed: datetime, *, config: SettingsData
     else:
         route_info = _route_status(db, org, order, zone, observed)
         if route_info is not None: report['route_status'] = route_info
+        # Why this driver: the saved decision that assigned it, with every ranked candidate.
+        decision = _assigning_decision(db, org, order.id)
+        if decision is not None: report['assignment_decision'] = _decision_view(decision, order.version, zone)
     return report
 
 

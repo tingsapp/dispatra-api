@@ -48,7 +48,7 @@ def delivery_zone(order):
 
 
 class HomeZone:
-    """The Zone Rate Card zone of an Order's first drop-off; vehicles whose parking address lies in it are home vehicles."""
+    """The Zone Rate Card zone of an Order's first pickup; vehicles whose parking address lies in it are home vehicles."""
 
     def __init__(self, card, zone_id):
         self.card, self.zone_id = card, zone_id
@@ -63,12 +63,13 @@ def morning_zone(order, config, at):
 
     The morning pass is today's pickups (or overdue ones) booked before today's opening time and priced with a
     Zone Rate Card; Orders booked after opening or priced by distance, fixed amount or hour are dispatched by
-    location, capacity and workload alone. The Order's frozen pricing card decides the zone.
+    location, capacity and workload alone. The Order's frozen pricing card and its first pickup decide the zone; a
+    pickup outside every card zone has none.
     """
     if order.created_at >= opening(config, at) or order.scheduled_at >= day_bounds(config, at)[1]: return None
     snapshot = ((order.pricing or {}).get('context') or {}).get('card')
     if not snapshot or snapshot.get('method') != 'ZONE': return None
     card = RateData.model_validate(snapshot)
-    drop = next((s['address'] for s in order.facts['stops'] if s['kind'] == 'DROPOFF'), {})
-    ids = matching_zones(card, drop.get('postal_code'))
+    pickup = next((s['address'] for s in order.facts['stops'] if s['kind'] == 'PICKUP'), {})
+    ids = matching_zones(card, pickup.get('postal_code'))
     return HomeZone(card, ids.pop()) if len(ids) == 1 else None

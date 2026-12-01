@@ -1,4 +1,4 @@
-"""Morning zone pass: today's pickups booked before opening and priced with a Zone Rate Card go to vehicles parked in that zone first."""
+"""Morning zone pass: today's pickups booked before opening and priced with a Zone Rate Card go to vehicles parked in the first pickup's zone first."""
 from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -21,10 +21,11 @@ def local(day, hour):
     return datetime(2030, 1, day, hour, tzinfo=VANCOUVER)
 
 
-def order(created, scheduled, postal='V7L 1A1', card=ZONES):
+def order(created, scheduled, postal='V7L 1A1', card=ZONES, dropoff='V6A 1E9'):
+    """`postal` is the first pickup's postal code, which decides the zone; the drop-off never does."""
     stop = lambda kind, code: {'kind': kind, 'address': {'postal_code': code, 'latitude': 49.3, 'longitude': -123.1}}
     return SimpleNamespace(created_at=created, scheduled_at=scheduled, pricing={'context': {'card': card}},
-        facts={'stops': [stop('PICKUP', 'V6A 1E9'), stop('DROPOFF', postal)]})
+        facts={'stops': [stop('PICKUP', postal), stop('PICKUP', 'V5X 2B2'), stop('DROPOFF', dropoff)]})
 
 
 def candidate(identity, extra, score, orders=0, zone=None):
@@ -46,13 +47,19 @@ FIXED = RateData(name='Flat', method='FIXED').model_dump(mode='json')
     (local(1, 8), local(1, 9), 'V7L 1A1', ZONES, 'North'),    # overdue from yesterday
     (local(2, 7), local(2, 9), 'V7L 1A1', ZONES, None),       # booked after opening: distance rules
     (local(1, 15), local(3, 9), 'V7L 1A1', ZONES, None),      # tomorrow's pickup waits for its own day
-    (local(1, 15), local(2, 9), 'V6A 1E9', ZONES, None),      # delivery outside every card zone
+    (local(1, 15), local(2, 9), 'V6A 1E9', ZONES, None),      # first pickup outside every card zone: distance rules
     (local(1, 15), local(2, 9), 'V7L 1A1', FIXED, None),      # priced by fixed amount: distance rules
     (local(1, 15), local(2, 9), 'V7L 1A1', None, None),       # no pricing card recorded
 ])
 def test_morning_zone_comes_from_the_orders_zone_rate_card(created, scheduled, postal, card, expected):
     home = morning_zone(order(created, scheduled, postal, card), CONFIG, NOW)
     assert (home.name if home else None) == expected
+
+
+def test_first_pickup_not_the_drop_off_decides_the_zone():
+    home = morning_zone(order(local(1, 15), local(2, 9), 'V5X 2B2', dropoff='V7L 1A1'), CONFIG, NOW)
+    assert home.name == 'South'
+    assert morning_zone(order(local(1, 15), local(2, 9), 'V6A 1E9', dropoff='V7L 1A1'), CONFIG, NOW) is None
 
 
 def test_vehicle_parking_uses_the_same_card_and_most_specific_prefix():
@@ -75,6 +82,13 @@ def test_consolidation_still_orders_drivers_inside_the_zone():
     idle = candidate('idle', 9, 10, zone=True)
     merge = candidate('merge', 2, 25, orders=1, zone=True)
     assert ordered([idle, merge])[0] is merge
+
+
+def test_score_orders_several_zone_vehicles_and_the_fallback_when_none_fits():
+    near, far = candidate('near', 3, 5, zone=True), candidate('far', 30, 35, zone=True)
+    assert [c['driver_id'] for c in ordered([far, near])] == ['near', 'far']
+    close, distant = candidate('close', 4, 6, zone=False), candidate('distant', 40, 45, zone=False)
+    assert ordered([distant, close])[0] is close
 
 
 def test_no_zone_rule_keeps_location_ranking():

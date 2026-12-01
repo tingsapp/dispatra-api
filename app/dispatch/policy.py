@@ -1,7 +1,7 @@
 """One candidate order shared by proposals, AI ranking and AUTO assignment: morning home zone, then route consolidation."""
 
 def zone_tier(candidate):
-    """Morning pass: vehicles parked outside the Order's zone come after every feasible home-zone vehicle, however far."""
+    """Morning pass: vehicles parked outside the first pickup's zone come after every feasible home-zone vehicle, however far."""
     return 1 if candidate['metrics'].get('home_zone_match') is False else 0
 
 

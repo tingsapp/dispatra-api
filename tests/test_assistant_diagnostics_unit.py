@@ -116,7 +116,7 @@ class DecisionWorkerAndProblemsTests(unittest.TestCase):
         order = make_order(version=2)
         decision = SimpleNamespace(
             mode='AUTO', status='NO_CANDIDATE', order_version=2, created_at=observed - timedelta(minutes=2),
-            ranked_by='RULES', summary='', error_code=None,
+            ranked_by='RULES', summary='', error_code=None, candidates=[], driver_id=None,
             excluded=[{'driver_name': 'Naqib', 'reason': 'No feasible stop order meets the booked time windows.'}],
         )
         with patch.object(diagnostics, 'worker_health', return_value=healthy_worker(observed - timedelta(seconds=10))), \
@@ -139,7 +139,7 @@ class DecisionWorkerAndProblemsTests(unittest.TestCase):
         order = make_order(version=1)
         decision = SimpleNamespace(
             mode='AUTO', status='NO_CANDIDATE', order_version=1, created_at=observed - timedelta(minutes=6),
-            ranked_by='RULES', summary='', error_code=None,
+            ranked_by='RULES', summary='', error_code=None, candidates=[], driver_id=None,
             excluded=[{'driver_name': 'Expected driver', 'reason': diagnostics.AWAITING_DUTY_MARKER}],
         )
         with patch.object(diagnostics, 'worker_health', return_value=healthy_worker(observed - timedelta(seconds=10))), \
@@ -273,6 +273,31 @@ class WorkspaceKnowledgeTests(unittest.TestCase):
         s_info = knowledge.diagnose_shipper(None, ORG, ship, zone)
         self.assertEqual(s_info['discount'], {'kind': 'PERCENT', 'value': '10'})
         self.assertEqual(s_info['instructions'], 'Back dock only')
+
+
+class AssignmentDecisionTests(unittest.TestCase):
+    def test_assigned_order_explains_the_recorded_morning_zone_ranking(self):
+        observed = datetime(2026, 11, 30, 15, 31, tzinfo=timezone.utc)  # 7:31 AM PST
+        config = make_config(dispatch_mode='AUTO')
+        order = make_order(status='ASSIGNED', version=8)
+        maya, naqib = uuid4(), uuid4()
+        record = lambda identity, name, score, extra, km, zone: {'driver_id': str(identity), 'driver_name': name, 'vehicle_name': 'Van',
+            'score': score, 'reason': '', 'facts': ['Start estimated from parking address, not live GPS'],
+            'metrics': {'home_zone_match': zone, 'extra_minutes': extra, 'deadhead_km': km, 'position': 'PARKING', 'route_orders': 0}}
+        decision = SimpleNamespace(mode='AUTO', status='ASSIGNED', order_version=8, created_at=observed - timedelta(minutes=91),
+            ranked_by='AI', summary='Only home-zone candidate.', error_code=None, driver_id=maya, excluded=[],
+            candidates=[record(maya, 'Maya', 49.98, 47.9, 10.7, True), record(naqib, 'Naqib', 24.12, 22.8, 1.4, False)])
+        with patch.object(diagnostics, '_assigning_decision', return_value=decision), \
+             patch.object(diagnostics, '_order_problems', return_value=[]), \
+             patch.object(diagnostics, '_recent_events', return_value=[]):
+            report = diagnostics.diagnose_order(None, ACTOR, order, observed, config=config)
+        view = report['assignment_decision']
+        self.assertEqual(view['chosen_driver'], 'Maya')
+        self.assertIn('first pickup', view['ranking_rule'])
+        first, second = view['ranking']
+        self.assertEqual((first['rank'], first['chosen'], first['morning_zone']), (1, True, 'parks in pickup zone'))
+        self.assertEqual((second['driver_name'], second['morning_zone'], second['score'], second['distance_to_pickup_km'], second['start_position']),
+            ('Naqib', 'parks outside pickup zone', 24.12, 1.4, 'vehicle parking address'))
 
 
 if __name__ == '__main__': unittest.main()

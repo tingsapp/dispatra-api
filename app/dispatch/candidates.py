@@ -107,8 +107,8 @@ def evaluate(db, actor, order, allocations=None, *, road=True, include_expected=
             in_zone = None if home is None else home.contains(vehicle.data.get('parking_address'))
             facts = []
             if expected: facts.append(f'Expected on duty at {shift_start.isoformat()}; assign once on duty')
-            if in_zone: facts.append(f'Vehicle parks in {home.name} · morning zone plan')
-            elif in_zone is False: facts.append(f'Vehicle parks outside {home.name}; used only when no {home.name} vehicle fits')
+            if in_zone: facts.append(f'Vehicle parks in the pickup zone {home.name} · morning zone plan')
+            elif in_zone is False: facts.append(f'Vehicle parks outside the pickup zone {home.name}; used only when no {home.name} vehicle fits')
             if (order.booking or {}).get('assigned_driver'): facts.append('Shipper’s assigned driver')
             elif preferred: facts.append('Shipper requested this driver')
             wait_note = f', +{round(extra_wait)} min wait' if extra_wait >= 5 else ''
