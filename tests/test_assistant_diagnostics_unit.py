@@ -293,11 +293,17 @@ class AssignmentDecisionTests(unittest.TestCase):
             report = diagnostics.diagnose_order(None, ACTOR, order, observed, config=config)
         view = report['assignment_decision']
         self.assertEqual(view['chosen_driver'], 'Maya')
-        self.assertIn('first pickup', view['ranking_rule'])
+        self.assertIn('first drop-off', view['zone_basis'])  # saved before the pickup rule
         first, second = view['ranking']
-        self.assertEqual((first['rank'], first['chosen'], first['morning_zone']), (1, True, 'parks in pickup zone'))
+        self.assertEqual((first['rank'], first['chosen'], first['morning_zone']), (1, True, 'parks in the morning zone'))
         self.assertEqual((second['driver_name'], second['morning_zone'], second['score'], second['distance_to_pickup_km'], second['start_position']),
-            ('Naqib', 'parks outside pickup zone', 24.12, 1.4, 'vehicle parking address'))
+            ('Naqib', 'parks outside the morning zone', 24.12, 1.4, 'vehicle parking address'))
+        decision.created_at = diagnostics.PICKUP_ZONE_SINCE
+        with patch.object(diagnostics, '_assigning_decision', return_value=decision), \
+             patch.object(diagnostics, '_order_problems', return_value=[]), \
+             patch.object(diagnostics, '_recent_events', return_value=[]):
+            later = diagnostics.diagnose_order(None, ACTOR, order, observed + timedelta(days=1), config=config)
+        self.assertEqual(later['assignment_decision']['zone_basis'], "the Order's first pickup")
 
 
 class NamedOrderTests(unittest.TestCase):

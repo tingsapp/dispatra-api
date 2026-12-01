@@ -5,7 +5,7 @@ scheduled-day gating, pricing/quote/window blockers, recorded DispatchDecision o
 morning duty holds, retry cooldown), Dispatch worker health, live candidate checks, route custody/GPS state,
 open reported issues, Order Watch incidents + driver replies, Needs Attention flags, and recent order events.
 """
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -194,11 +194,15 @@ def _decision_view(row: DispatchDecision, order_version: int, zone: ZoneInfo) ->
         'at': format_local(row.created_at, zone), 'ranked_by': row.ranked_by, 'chosen_driver': chosen,
         'summary': row.summary or '', 'error_code': row.error_code, 'excluded': excluded,
         'ranking_rule': RANKING_RULE, 'ranking': [_ranked_candidate(c, index, row) for index, c in enumerate((row.candidates or [])[:6], 1)],
+        'zone_basis': "the Order's first pickup" if row.created_at >= PICKUP_ZONE_SINCE
+            else "the Order's first drop-off (rule in force before 2026-12-01; morning zones now come from the first pickup)",
     }
 
 
-RANKING_RULE = ('Recorded order, first wins: (1) morning zone pass only - a vehicle parked in the zone of the Order\'s first pickup '
-    'ranks ahead of every vehicle parked outside it, however far; (2) within the same zone tier, joining an existing route '
+# Decisions saved before this release used the first drop-off's zone; later ones use the first pickup's.
+PICKUP_ZONE_SINCE = datetime(2026, 12, 1, 2, 19, tzinfo=timezone.utc)
+RANKING_RULE = ('Recorded order, first wins: (1) morning zone pass only - a vehicle parked in the Order\'s morning zone '
+    '(see zone_basis) ranks ahead of every vehicle parked outside it, however far; (2) within the same zone tier, joining an existing route '
     'that adds no more time than a new route; (3) lowest score (added driving including the trip to the pickup, wait time, '
     'delivery-area grouping, workload, vehicle type fit). Start positions use live GPS under 2 minutes old, otherwise the '
     'vehicle parking address.')
@@ -211,7 +215,7 @@ def _ranked_candidate(candidate: dict, rank: int, row: DispatchDecision) -> dict
     return {
         'rank': rank, 'driver_name': candidate.get('driver_name'), 'vehicle_name': candidate.get('vehicle_name'),
         'chosen': bool(row.driver_id) and candidate.get('driver_id') == str(row.driver_id),
-        'morning_zone': None if zone_match is None else 'parks in pickup zone' if zone_match else 'parks outside pickup zone',
+        'morning_zone': None if zone_match is None else 'parks in the morning zone' if zone_match else 'parks outside the morning zone',
         'score': candidate.get('score'), 'added_driving_minutes': metrics.get('extra_minutes'),
         'distance_to_pickup_km': metrics.get('deadhead_km'),
         'start_position': {'GPS': 'live GPS', 'PARKING': 'vehicle parking address'}.get(metrics.get('position'), metrics.get('position')),
