@@ -479,6 +479,7 @@
         "additionalCharge": 15,
         "estimatedTime": "Within 4 Hours",
         "bookingCutoffTime": "13:00",
+        "windowHours": 4,
         "exclusiveVehicle": false,
         "active": true
       },
@@ -491,6 +492,7 @@
         "additionalCharge": 30,
         "estimatedTime": "Within 2 Hours",
         "bookingCutoffTime": "15:00",
+        "windowHours": 2,
         "exclusiveVehicle": false,
         "active": true
       },

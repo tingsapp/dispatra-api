@@ -54,13 +54,23 @@ def planned_stop_minutes(db, actor, booking):
         stop.model_copy(update={'service_minutes': minutes}) for stop in booking.stops]})
 
 
+def service_window(db, actor, booking):
+    """A service with a time window sets each drop-off deadline to its latest linked pickup time (else the scheduled pickup) plus the window."""
+    row = db.get(Catalog, booking.service_id) if booking.service_id and booking.load_size != 'FTL' else None
+    hours = row.data.get('window_hours') if row is not None and row.organization_id == actor.organization_id and row.kind == 'SERVICE' else None
+    if not hours: return booking
+    ready = {s.id: s.window_start or booking.scheduled_at for s in booking.stops if s.kind == 'PICKUP'}
+    due = lambda stop: max([ready[i.pickup_id] for i in booking.items if i.delivery_id == stop.id] or [booking.scheduled_at]) + timedelta(hours=hours)
+    return booking.model_copy(update={'stops': [stop.model_copy(update={'window_end': due(stop)}) if stop.kind == 'DROPOFF' else stop for stop in booking.stops]})
+
+
 def prepare_booking(db, actor, booking):
     """Complete load facts before pricing or saving: a missing load size is suggested, a stated FTL/LTL load refuses vehicle
     types not offered for it, and a full truckload takes the chosen vehicle type's payload and cargo space for lines without
     a weight or size (the load fills the truck)."""
     stated = booking.load_size
     if stated is None: booking = booking.model_copy(update={'load_size': suggested_load_size(booking)})
-    booking = planned_stop_minutes(db, actor, booking)
+    booking = planned_stop_minutes(db, actor, service_window(db, actor, booking))
     bay = catalog(db, actor, booking.vehicle_type_id, 'VEHICLE_TYPE').data if booking.vehicle_type_id else None
     # A stated FTL or LTL load only takes vehicle types offered for it; a suggested load size refuses nothing.
     if bay and stated in ('FTL', 'LTL') and stated not in bay.get('load_sizes', ['FTL', 'LTL']):

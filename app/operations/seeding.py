@@ -47,7 +47,7 @@ def seed_pricing(db, actor, organization=None):
             payload = dict(name=source['name'], description=source.get('description', ''),
                 amount=source.get('additionalCharge', source.get('baseSurcharge', source.get('rate', 0))),
                 taxable=source.get('taxable', True), fuel_eligible=kind == 'SERVICE' or source.get('fuelEligible', False),
-                exclusive_vehicle=source.get('exclusiveVehicle', False))
+                exclusive_vehicle=source.get('exclusiveVehicle', False), window_hours=source.get('windowHours'))
             if kind == 'VEHICLE_TYPE':
                 equipment = [item.upper().replace(' ', '_') for item in source.get('equipment', [])] or (['LIFTGATE'] if source.get('hasLiftgate') else [])
                 payload.update(payload_kg=source['payloadCapacityKg'], volume_m3=source.get('cargoVolumeCbm'),

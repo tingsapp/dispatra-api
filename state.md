@@ -1,3 +1,6 @@
+2026-12-03 Services get `window_hours` (1–12): `prepare_booking` (every create, edit, preview, quote, import and chat path) sets each drop-off deadline to its pickup + window; a service without one leaves times optional. Migration 0079 reads hours from existing service codes/names (local DB: RUSH_2H → 2). A Direct refusal names the Direct order holding the driver. openapi.json, client/driver types regenerated.
+Checks: unit test_service_windows 5/5, tests/unit + assignment limits 82/82 (test_regions already broken); PostgreSQL tests/test_service_windows.py 2/2 (deadline on create/edit; Direct holds, frees on delivery, refuses a busy driver); 0079 up/down/up on local DB. Not released.
+
 Published 2026-12-01T02:43Z as deadline_reason_20261201: API cbf9e7a (a passed or pre-pickup stop deadline is one Order-level refusal with its company-local time for recommendations, manual and AUTO assignment; AUTO skips such Orders; chat shares the helper; 4 app files, 2 tests; hash-checked against 1ab03a7, no drift). No migration (0078); all 13 services restarted. Checks: unit gate 162/162 (on-host candidate 162/162), PostgreSQL test_dispatch_agent set 5/5; live Recommendation for DTO-8371 shows "Drop-off deadline (Nov 30, 3:00 PM MST) has already passed…". Backup /var/backups/dispatra/deadline-reason-20261201T024226Z; stage ../work/deadline-reason-release-20261201.
 
 

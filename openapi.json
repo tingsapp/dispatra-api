@@ -33247,6 +33247,20 @@
             "title": "Exclusive Vehicle",
             "default": false
           },
+          "window_hours": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 12.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Hours",
+            "description": "Service only: each drop-off is due this many hours after its pickup, set from the pickup time. Null: no fixed window; pickup and delivery times are optional."
+          },
           "road_profile": {
             "anyOf": [
               {
@@ -33451,6 +33465,20 @@
             "type": "boolean",
             "title": "Exclusive Vehicle",
             "default": false
+          },
+          "window_hours": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 12.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Hours",
+            "description": "Service only: each drop-off is due this many hours after its pickup, set from the pickup time. Null: no fixed window; pickup and delivery times are optional."
           },
           "road_profile": {
             "anyOf": [

@@ -247,6 +247,8 @@ class CatalogData(Input):
     taxable: bool = True
     fuel_eligible: bool = False
     exclusive_vehicle: bool = False
+    window_hours: int | None = Field(default=None, ge=1, le=12,
+        description='Service only: each drop-off is due this many hours after its pickup, set from the pickup time. Null: no fixed window; pickup and delivery times are optional.')
     road_profile: TruckRoutingProfile | None = Field(default=None, description='Required when creating or saving a Vehicle Type. Nullable only for legacy reads and other catalogue kinds.')
     payload_kg: Positive | None = None
     volume_m3: Positive | None = None

@@ -85,7 +85,9 @@ def validate_candidate(db, actor, orders, driver, vehicle, planned_at, *, allow_
         if order in active_orders and len(active_orders) > 1:
             # A full truckload takes the whole vehicle, like an exclusive service.
             if order.facts.get('load_size') == 'FTL': raise HTTPException(409, 'A full truckload cannot share a Route.')
-            if (context.get('service') or {}).get('exclusive_vehicle'): raise HTTPException(409, 'Exclusive service cannot share a Route.')
+            # A Direct (exclusive) order holds the driver until it is delivered, whichever order is being added.
+            if (service := context.get('service') or {}).get('exclusive_vehicle'):
+                raise HTTPException(409, f"{service.get('name') or 'Direct'} order {order.number} needs {driver.name}’s whole vehicle. A driver with a Direct order takes no other orders until it is delivered.")
         for accessory in context['accessorials']:
             if not set(accessory.get('required_equipment',[])).issubset(vehicle.data['equipment']): raise HTTPException(409, 'Vehicle lacks required equipment.')
             crew = accessory.get('required_crew', 1)

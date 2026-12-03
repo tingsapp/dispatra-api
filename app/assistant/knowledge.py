@@ -191,7 +191,7 @@ def catalog_and_rates(db, org) -> dict:
         d = row.data or {}
         name = d.get('name') or row.code
         if row.kind == 'SERVICE':
-            services.append({'name': name, 'code': row.code, 'exclusive_vehicle': bool(d.get('exclusive_vehicle'))})
+            services.append({'name': name, 'code': row.code, 'exclusive_vehicle': bool(d.get('exclusive_vehicle')), 'window_hours': d.get('window_hours')})
         elif row.kind == 'ACCESSORIAL':
             accessorials.append({
                 'name': name, 'code': row.code, 'amount': d.get('amount'),
