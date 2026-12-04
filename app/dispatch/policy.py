@@ -1,4 +1,4 @@
-"""One candidate order shared by proposals, AI ranking and AUTO assignment: morning home zone, then route consolidation."""
+"""One candidate order shared by proposals, AI ranking and AUTO assignment: morning home zone, then direction, then route consolidation."""
 
 def zone_tier(candidate):
     """Morning pass: vehicles parked outside the first pickup's zone come after every feasible home-zone vehicle, however far."""
@@ -9,6 +9,19 @@ def added_minutes(candidate):
     """Total added route time: extra driving plus any extra idle waiting between stops."""
     metrics = candidate['metrics']
     return metrics['extra_minutes'] + metrics.get('extra_wait_minutes', 0)
+
+
+# An on-the-way driver ranks first only while adding at most this many minutes more than the quickest driver.
+ON_THE_WAY_MINUTES = 15
+
+
+def direction_tier(candidate, candidates):
+    """0: on the Order's way (see CandidateMetrics.on_the_way) within ON_THE_WAY_MINUTES of the quickest driver; 2: heading the
+    opposite way; 1: everyone else. A ranking, never a refusal: an opposite-way driver still takes the Order when no one else can."""
+    metrics = candidate['metrics']
+    if metrics.get('heading_match') == 'OPPOSITE': return 2
+    if not metrics.get('on_the_way'): return 1
+    return 0 if added_minutes(candidate) <= min(added_minutes(c) for c in candidates) + ON_THE_WAY_MINUTES else 1
 
 
 def priority(candidate, candidates):
@@ -26,9 +39,11 @@ def priority(candidate, candidates):
 
 
 def tier(candidate, candidates):
-    """(zone tier, consolidation priority), consolidation compared only within the same zone tier."""
+    """(zone tier, direction tier, consolidation priority); each compares only candidates in the same earlier tiers."""
     zone = zone_tier(candidate)
-    return zone, priority(candidate, [c for c in candidates if zone_tier(c) == zone])
+    peers = [c for c in candidates if zone_tier(c) == zone]
+    way = direction_tier(candidate, peers)
+    return zone, way, priority(candidate, [c for c in peers if direction_tier(c, peers) == way])
 
 
 def ordered(candidates):

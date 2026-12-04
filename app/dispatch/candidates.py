@@ -8,7 +8,7 @@ from app.operations.common import settings
 from app.operations.dispatch import mergeable_route, plan_route, deadline_problem
 from app.operations.live_dispatch import fixes
 from app.operations.models import Driver, Order, Vehicle, DutySession
-from .geography import km, movement, delivery_zone, morning_zone
+from .geography import km, movement, delivery_zone, morning_zone, alignment, travel_bearing, trip_bearing, zone_card, near
 from .workload import measure
 from .policy import ordered
 
@@ -38,6 +38,15 @@ def wait_minutes(plan, orders):
     span = max(0.0, (datetime.fromisoformat(last['planned_at']) - start).total_seconds() / 60) + stop_map[last['stop_id']].get('service_minutes', 0)
     service = sum(stop_map[v['stop_id']].get('service_minutes', 0) for v in plan['stops'])
     return max(0.0, span - float(plan['travel_minutes']) - service)
+
+
+def way_fact(order, match, on_the_way, pickup_near, dropoff_near):
+    """One line on whether the Order lies on the driver's way."""
+    if on_the_way: return 'On the way: same direction, ' + ('pickup and drop-off near the route' if dropoff_near else 'pickup nearby')
+    if match == 'SAME': return 'Same direction, but the ' + ('pickup' if not pickup_near else 'drop-off') + ' is off the route'
+    if match == 'SIDEWAYS': return 'Heading across the order’s direction'
+    if match == 'OPPOSITE': return 'Heading the opposite way; ranked after drivers going this way'
+    return 'Short trip; direction not counted' if trip_bearing(order) is None else 'No travel direction yet (parked, no route)'
 
 
 def planned_start(order, driver, route):
@@ -97,6 +106,16 @@ def evaluate(db, actor, order, allocations=None, *, road=True, include_expected=
             extra = max(0, plan['travel_minutes']-(baseline['travel_minutes'] if baseline else 0))
             extra_wait = max(0.0, wait_minutes(plan, on_route+[order])-(wait_minutes(baseline, on_route) if baseline else 0.0))
             worked, remaining, completed, utilization = measure(db, actor, driver, config, route, plan, on_route+[order])
+            # On the way: the driver travels the Order's direction (toward the end of their remaining stops, else their GPS
+            # heading), the pickup is near their position or a remaining stop, and a drop-off is near a remaining drop-off.
+            by_id = {s['id']: s for o in on_route for s in o.facts['stops']}
+            ahead = [by_id[v['stop_id']] for v in (baseline or {}).get('stops', []) if v['stop_id'] in by_id]
+            heading_match = alignment(travel_bearing(here, ahead, bearing), order, here)
+            card = zone_card(order)
+            pickup_near = near(pickups[0]['address'], [here] + [s['address'] for s in ahead], card)
+            route_drops = [s['address'] for s in ahead if s['kind'] == 'DROPOFF']
+            dropoff_near = any(near(s['address'], route_drops, card) for s in order.facts['stops'] if s['kind'] == 'DROPOFF') if route_drops else None
+            on_the_way = heading_match == 'SAME' and bool(pickup_near) and dropoff_near is not False
             area = delivery_zone(order)
             same_area = bool(on_route and area in {delivery_zone(o) for o in on_route})
             preferred = str(driver.id) == str(order.facts.get('preferred_driver_id') or '')
@@ -116,6 +135,7 @@ def evaluate(db, actor, order, allocations=None, *, road=True, include_expected=
             if live: facts.append(f'Joins the live route, +{round(extra)} min driving{wait_note}; driver must review')
             elif route: facts.append(f'Joins the planned route ({active} orders), +{round(extra)} min driving{wait_note}')
             else: facts.append(f'New route, about {round(extra)} min driving with the trip to pickup')
+            facts.append(way_fact(order, heading_match, on_the_way, pickup_near, dropoff_near))
             if area: facts.append('Nearby delivery area' + (' · compatible delivery area' if same_area else ' · delivery area'))
             facts.append(f'Today: {round(worked)} min worked, about {round(remaining)} min booked, {completed} done')
             if live: facts.append({'APPROACHING':'Approaching the new pickup', 'MOVING_AWAY':'Moving away; detour counted',
@@ -128,6 +148,7 @@ def evaluate(db, actor, order, allocations=None, *, road=True, include_expected=
                 'metrics':{'extra_minutes':round(extra,1), 'extra_wait_minutes':round(extra_wait,1), 'deadhead_km':deadhead, 'position':source,
                     'route_orders':active, 'slack_minutes':round(min(slack)) if slack else None, 'preferred':preferred,
                     'exact_vehicle_type':exact, 'zone':area, 'zone_match':same_area, 'direction':direction,
+                    'heading_match':heading_match, 'pickup_near':pickup_near, 'dropoff_near':dropoff_near, 'on_the_way':on_the_way,
                     'worked_minutes':worked, 'remaining_minutes':remaining, 'completed_orders':completed,
                     'workload_ratio':utilization, 'home_zone_match':in_zone, 'live_insertion':live, 'road_verified':plan['is_road_eta'], 'awaiting_duty':expected}})
         except HTTPException as error:

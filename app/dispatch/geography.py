@@ -32,6 +32,59 @@ def movement(points, target):
     return ('APPROACHING' if angle < 60 else 'MOVING_AWAY' if angle > 120 else 'CROSSING'), bearing
 
 
+def turn(a, b):
+    """The smaller angle between two compass bearings, 0–180."""
+    return abs((a-b+180) % 360-180)
+
+
+# A trip shorter than MIN_TRIP_KM has no meaningful direction; NEAR_KM is "near the driver's path"; a pickup further than
+# BEHIND_KM back the way the driver came means turning around.
+MIN_TRIP_KM, NEAR_KM, BEHIND_KM = 2, 5, 3
+
+
+def first_pickup(order):
+    return next(s['address'] for s in order.facts['stops'] if s['kind'] == 'PICKUP')
+
+
+def trip_bearing(order):
+    """The Order's direction: its first pickup toward its farthest drop-off; None for a short trip."""
+    start = first_pickup(order)
+    end = max((s['address'] for s in order.facts['stops'] if s['kind'] == 'DROPOFF'), key=lambda a: km(start, a))
+    return heading(start, end) if km(start, end) >= MIN_TRIP_KM else None
+
+
+def travel_bearing(here, remaining, gps_bearing):
+    """Where the driver is going: toward the end of their remaining stops, else their GPS heading; None when parked with no route."""
+    end = next((s['address'] for s in reversed(remaining) if km(here, s['address']) >= MIN_TRIP_KM), None)
+    return heading(here, end) if end else gps_bearing
+
+
+def alignment(driver_bearing, order, here):
+    """SAME, SIDEWAYS or OPPOSITE: the driver's travel against the Order's trip; None when either has no direction.
+    Going the same way still counts as sideways when the pickup lies well behind the driver."""
+    trip = trip_bearing(order)
+    if driver_bearing is None or trip is None: return None
+    angle = turn(driver_bearing, trip)
+    if angle >= 135: return 'OPPOSITE'
+    pickup = first_pickup(order)
+    behind = km(here, pickup) > BEHIND_KM and turn(driver_bearing, heading(here, pickup)) > 110
+    return 'SAME' if angle <= 45 and not behind else 'SIDEWAYS'
+
+
+def zone_card(order):
+    """The Order's frozen Zone Rate Card, whose zones also group stops for dispatch; None for other pricing methods."""
+    snapshot = ((order.pricing or {}).get('context') or {}).get('card')
+    return RateData.model_validate(snapshot) if snapshot and snapshot.get('method') == 'ZONE' else None
+
+
+def near(address, points, card=None):
+    """Within NEAR_KM of any point, or in the same pricing zone as one; None when there is nothing to compare with."""
+    if not points: return None
+    ids = (lambda a: matching_zones(card, (a or {}).get('postal_code'))) if card else None
+    here = ids(address) if ids else set()
+    return any(km(address, p) <= NEAR_KM or (len(here) == 1 and ids(p) == here) for p in points)
+
+
 def zone(address):
     if address.get('latitude') is None or address.get('longitude') is None: return None
     # Stable five-kilometre cells are soft grouping hints; route costs resolve border cases.
