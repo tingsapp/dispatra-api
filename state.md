@@ -1,3 +1,9 @@
+2026-12-05: Live data on request, same method as Dec 4 (work/live-today-20261205/move_today.py, dry run first): Emma Clarke's DTO-3337 (14:30) and DTO-1904 (18:15) moved from Dec 4 to Dec 5, same America/Vancouver times, still PRICED; route e50aeead released, both reassigned to Emma on new PLANNED route 8a69963a.
+Checks: driver app on the Samsung shows Today Saturday 5 Dec, 2 of 2 left, 4 stops, DTO-3337 pickup next at 14:39, none late.
+
+2026-12-04: Live data on request, as the tingsapp dispatcher through release/update_order/assign in one transaction (dry run first, work/live-today-20261204/move_today.py): Emma Clarke's DTO-3337 (14:30) and DTO-1904 (18:15) moved from Dec 1 to today Dec 4, same America/Vancouver times, still PRICED; route 1a0e02d4 released, both reassigned to Emma on new PLANNED route e50aeead.
+Checks: driver app on the Samsung shows Today 2 of 2 orders remaining, 4 stops, pickup DTO-3337 at 14:39.
+
 Published 2026-12-05T03:10Z as logo_size_20261205: web 6d94fd9 plus client b5b7c78's logo diff only (icon at the wordmark height; rebuilt 6d94fd9 matched live byte for byte first, so no unreleased client work went out) and API 94f17a3 email logo (app/email_templates.py, app/assets/dispatra-logo.png; live copies matched HEAD). No migration (0078); all 13 services restarted. Checks: deploy confirmed served SVG and CSS; live homepage header/footer show the new logo. Backup /var/backups/dispatra/logo-size-20261205T030958Z; previous web /opt/dispatra/.web-logo-size-old-5badeec9-0c4a-4ea1-a670-2c92af578aa5; stage ../work/logo-size-release-20261205.
 
 2026-12-04 Email logo app/assets/dispatra-logo.png re-rendered from the new web lockup (icon matches the wordmark height), 2048 × 556; the email header image is now 147 × 40.
