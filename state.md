@@ -1,3 +1,5 @@
+Published 2026-12-05T03:10Z as logo_size_20261205: web 6d94fd9 plus client b5b7c78's logo diff only (icon at the wordmark height; rebuilt 6d94fd9 matched live byte for byte first, so no unreleased client work went out) and API 94f17a3 email logo (app/email_templates.py, app/assets/dispatra-logo.png; live copies matched HEAD). No migration (0078); all 13 services restarted. Checks: deploy confirmed served SVG and CSS; live homepage header/footer show the new logo. Backup /var/backups/dispatra/logo-size-20261205T030958Z; previous web /opt/dispatra/.web-logo-size-old-5badeec9-0c4a-4ea1-a670-2c92af578aa5; stage ../work/logo-size-release-20261205.
+
 2026-12-04 Email logo app/assets/dispatra-logo.png re-rendered from the new web lockup (icon matches the wordmark height), 2048 × 556; the email header image is now 147 × 40.
 Checks: tests.test_email_templates_unit 9/9. Not released.
 
