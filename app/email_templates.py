@@ -46,7 +46,7 @@ def layout(*, category, title, preheader, content, footer, company=None):
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#f3f5f6"><tr><td align="center" class="email-outer" style="padding:48px 20px">
 <!--[if mso]><table role="presentation" width="600" align="center"><tr><td><![endif]-->
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;table-layout:fixed">
-<tr><td style="padding:0 0 24px 4px"><img src="{LOGO_URL}" alt="Dispatra" width="150" height="40" style="display:block;width:150px;height:40px;border:0;color:#182c34;font-size:24px;font-weight:700"></td></tr>
+<tr><td style="padding:0 0 24px 4px"><img src="{LOGO_URL}" alt="Dispatra" width="147" height="40" style="display:block;width:147px;height:40px;border:0;color:#182c34;font-size:24px;font-weight:700"></td></tr>
 <tr><td bgcolor="#ffffff" class="email-content" style="padding:40px;border:1px solid #e2e8ec;border-top:3px solid #182c34;border-radius:12px;overflow-wrap:anywhere;word-wrap:break-word">
 <p style="margin:0 0 12px;color:#557078;font-size:11px;line-height:18px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase">{escape(category)}</p>
 <h1 class="email-heading" style="margin:0 0 24px;color:#182c34;font-size:30px;line-height:38px;letter-spacing:-0.6px;font-weight:700">{escape(title)}</h1>

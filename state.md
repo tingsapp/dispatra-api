@@ -1,3 +1,6 @@
+2026-12-04 Email logo app/assets/dispatra-logo.png re-rendered from the new web lockup (icon matches the wordmark height), 2048 × 556; the email header image is now 147 × 40.
+Checks: tests.test_email_templates_unit 9/9. Not released.
+
 Published 2026-12-05T03:05Z as route_version_20261205: API 6742cd0 only (a dispatcher Order edit that rebuilds an unlocked planned Route advances the Route version, audit route.optimized, so the driver map and other clients reload its visits and road line; a stale version is refused). 2 files (orders.py, lifecycle test), hash-checked against cbf9e7a, no drift; 5a41f53/a1aec92 not included. No migration (0078); all 13 services restarted.
 Checks: PostgreSQL edit test passes (fails without the fix: version 1 vs 2), lifecycle/shipper-driver/manual-ops/next-stop 44/45 (test_web_projections key set predates this); on-host unit gate live 147/147, candidate 162/162; live /ready, availability ok, no API errors. Backup /var/backups/dispatra/route-version-20261205T030459Z; stage ../work/route-version-release-20261205.
 
