@@ -500,7 +500,7 @@ Monitor Needs Attention uses only non-cancelled, unarchived Orders scheduled for
 
 The dispatcher Orders sidebar badge counts unique unarchived open Orders with unresolved issues, visible attention flags or due pending pickups, plus unresolved email/TMS review requests. It covers the whole Orders backlog independently of Monitor day filters, refreshes after changes and every 30 seconds, persists on navigation and disappears when resolved. Review-source caps show a plus suffix.
 
-Dispatchers may edit an Order in every lifecycle stage. Shipper self-service remains limited to unassigned NEW Orders. Edits rebuild unlocked planned Routes or use validated live replanning for executing Routes; locked planned Routes refuse changes and completed/cancelled history remains closed to assignment and completion. Edits keep OrderStop identities: a stop already on a Route or with delivery records cannot be removed or change type (409); other stop details update in place.
+Dispatchers may edit an Order in every lifecycle stage. Shipper self-service remains limited to unassigned NEW Orders. Edits rebuild unlocked planned Routes (advancing the Route version, so clients reload its visits and road line) or use validated live replanning for executing Routes; locked planned Routes refuse changes and completed/cancelled history remains closed to assignment and completion. Edits keep OrderStop identities: a stop already on a Route or with delivery records cannot be removed or change type (409); other stop details update in place.
 
 ## Shipper Rate Cards, one per load size (2026-11-19)
 

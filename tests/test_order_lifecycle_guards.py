@@ -57,6 +57,11 @@ def test_assigned_order_edit_keeps_stop_identities_and_planned_route(setup):
     assert revised['facts']['stops'][1]['instructions'] == 'Call on arrival'
     planned = next(row for row in check(w['client'].get(BASE + '/routes')) if row['id'] == route['id'])
     assert sorted(stop['stop_id'] for stop in planned['stops']) == sorted(stop['id'] for stop in facts['stops'])
+    # The rebuilt visits are a new Route version, so drivers and dispatch reload its stops and road line.
+    assert planned['version'] == route['version'] + 1
+    stale = post(w['client'], BASE + f'/routes/{route["id"]}/release', {
+        'version': route['version'], 'generation': route['generation']})
+    assert stale.status_code == 409, stale.text
 
 
 def test_cancelled_order_cannot_be_assigned_or_completed(setup):

@@ -214,6 +214,8 @@ def update_order(db, actor, identity, data, key):
                     Order.organization_id == actor.organization_id, Order.route_id == route.id)))
                 from .dispatch import rebuild
                 rebuild(db, actor, route, route_orders, driver, vehicle, route.planned_at)
+                # Re-sequenced visits are a new Route version, as when an Order joins it.
+                changed(db, actor, route, 'route.optimized')
             elif route.status == 'IN_PROGRESS':
                 driver = record(db, Driver, actor, route.driver_id, True)
                 vehicle = record(db, Vehicle, actor, route.vehicle_id, True)
