@@ -128,12 +128,13 @@ class PrepareTests(unittest.TestCase):
         self.assertIsNone(result['change'])
         self.assertIn('- What is their phone number?', result['message'])
 
-    def test_assigned_orders_can_be_edited_but_not_cancelled_or_deleted(self):
+    def test_assigned_orders_can_be_cancelled_but_not_deleted(self):
         order = SimpleNamespace(id=uuid4(), number='DDO-8711', status='ASSIGNED', version=2, route_id=uuid4(), booking={'shipper': {'name': 'Shipper'}})
         with patch.object(records, 'find', return_value=[order]):
             cancel = changes.prepare(None, ACTOR, plan('ORDER', 'CANCEL', 'DDO-8711'))
             delete = changes.prepare(None, ACTOR, plan('ORDER', 'DELETE', 'DDO-8711'))
-        self.assertIsNone(cancel['change']); self.assertIn('unassign it first', cancel['message'])
+        self.assertEqual((cancel['change'].operation, cancel['change'].body), ('ORDER.CANCEL', {'version': 2}))
+        self.assertEqual(cancel['change'].lines[-1].after, 'Cancelled (removed from the driver’s route)')
         self.assertIsNone(delete['change']); self.assertIn('Unassign or complete it first, then I can archive it', delete['message'])
 
     def test_cancelling_a_closed_order_says_it_is_already_closed(self):

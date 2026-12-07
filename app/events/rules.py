@@ -123,6 +123,8 @@ def notes(db, action, entity_id, audience, actor, recipients):
         chosen = db.get(m.Driver, route.driver_id) if route else None
         what = f"the {'pickup' if stop.kind == 'PICKUP' else 'drop-off'} for {target.number}" if stop and target else 'another stop'
         return to(dispatch(), 'INFO', 'Stop order changed', f'{chosen.name if chosen else "The driver"} is going to {what} next.')
+    if action == 'route.order_cancelled':
+        return to(driver(), 'WARNING', 'Order cancelled', 'Dispatch cancelled an order on your route. Review your route when safe.')
     if action == 'route.released':
         return to(driver(), 'INFO', 'Assignment changed', 'A planned route was removed.')
     if action == 'order.started' and order:

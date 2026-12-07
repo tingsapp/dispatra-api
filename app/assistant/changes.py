@@ -312,8 +312,6 @@ def close(db, actor, entity, name, op, row):
         refs = reference(entity, row)
         if verb == 'CANCEL' and row.status in {'CANCELLED', 'COMPLETED'}:
             return reply(f'Order {row.number} is already {STATUS[row.status].lower()}, so there is nothing to cancel.', refs)
-        if verb == 'CANCEL' and row.status != 'NEW':
-            return reply(f'Order {row.number} is {STATUS[row.status].lower()}. Only unassigned orders can be cancelled; unassign it first.', refs)
         if verb == 'COMPLETE' and row.status not in {'ASSIGNED', 'IN_PROGRESS'}:
             return reply(f'Order {row.number} is {STATUS[row.status].lower()}. Only assigned or on-the-road orders can be completed.', refs)
         if verb == 'RESTORE':
@@ -325,7 +323,7 @@ def close(db, actor, entity, name, op, row):
             lines = [{'field': 'Status', 'before': STATUS[row.status], 'after': 'Cancelled'}] if row.status == 'NEW' else []
             lines.append({'field': 'Orders list', 'before': 'Shown', 'after': 'Archived (history kept)'})
             return proposal(name, op, f'order {row.number}', {'version': row.version}, lines, row.id, refs)
-        after = 'Cancelled' if verb == 'CANCEL' else 'Completed (remaining stops closed without proof of delivery)'
+        after = ('Cancelled' if row.status == 'NEW' else 'Cancelled (removed from the driver’s route)') if verb == 'CANCEL' else 'Completed (remaining stops closed without proof of delivery)'
         return proposal(name, op, f'order {row.number}', {'version': row.version}, [{'field': 'Status', 'before': STATUS[row.status], 'after': after}],
             row.id, refs)
     subject = records.label(entity, row)

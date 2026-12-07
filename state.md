@@ -1,3 +1,6 @@
+2026-12-03 Dispatchers (and chat) cancel NEW, ASSIGNED or IN_PROGRESS Orders: the Order leaves its Route (visits renumbered, plan revision, generation +1, `route.order_cancelled` to the driver; a Route with no open Order completes or cancels); cancelled Orders refuse edits. `GET /order-attention` lists each badge-counted Order's reasons with passed deadlines in company time; overdue route-start observations supersede once the start moves later. openapi.json, client/driver types regenerated.
+Checks: unit set 175/175; PostgreSQL (dispatra_events_test at 0079) lifecycle guards, order watch, service windows, on-the-way 34/35 and client contract 7/7; the failing order-watch waiting-wording test also fails on clean HEAD.
+
 2026-12-05: Live data on request, same method as Dec 4 (work/live-today-20261205/move_today.py, dry run first): Emma Clarke's DTO-3337 (14:30) and DTO-1904 (18:15) moved from Dec 4 to Dec 5, same America/Vancouver times, still PRICED; route e50aeead released, both reassigned to Emma on new PLANNED route 8a69963a.
 Checks: driver app on the Samsung shows Today Saturday 5 Dec, 2 of 2 left, 4 stops, DTO-3337 pickup next at 14:39, none late.
 

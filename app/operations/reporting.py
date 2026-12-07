@@ -9,7 +9,7 @@ from app.models import User, now
 from app.routes import DB
 from app.dispatch.service import no_driver
 from .models import Order, Shipper, Driver, Vehicle, Catalog, Route, Location, DutySession, Issue, RouteStop, OrderStop, Evidence, AttentionDismissal
-from .schemas import AnalyticsView, DriverActivityView, MonitorView
+from .schemas import AnalyticsView, DriverActivityView, MonitorView, OrderAttentionView
 from .common import record, settings as company_settings
 from .attention import flags as attention_flags
 
@@ -182,19 +182,49 @@ def attention_order_ids(orders, attention, issue_ids, visits, observed):
          or (not any(row.get('key') == 'DUE' for row in attention.get(order.id, [])) and due_pickup(order, visits, observed)))}
 
 
-@router.get('/order-attention-count', response_model=dict[str, int])
-def order_attention_count(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
-    observed = now()
-    orders = list(db.scalars(select(Order).where(Order.organization_id == user.organization_id,
-        Order.archived_at.is_(None), Order.status.in_(['NEW','ASSIGNED','IN_PROGRESS']))))
+def open_order_attention(db, org, observed, zone=None):
+    """Unresolved work per open Order, matching the Orders badge: [(order, [{kind, description, deadline}])].
+
+    A passed pickup window or delivery deadline carries that time, worded in `zone` (the company time zone)."""
+    from .monitor_day import due_pickup, passed_deadline
+    orders = list(db.scalars(select(Order).where(Order.organization_id == org,
+        Order.archived_at.is_(None), Order.status.in_(['NEW','ASSIGNED','IN_PROGRESS'])).order_by(Order.scheduled_at, Order.id)))
     visits = db.scalars(select(RouteStop).join(Route, Route.id == RouteStop.route_id).where(
-        RouteStop.organization_id == user.organization_id, Route.organization_id == user.organization_id,
+        RouteStop.organization_id == org, Route.organization_id == org,
         Route.status.in_(['PLANNED','IN_PROGRESS']))).all()
     by_stop = {str(visit.stop_id): visit for visit in visits}
-    attention = order_attention(db, user.organization_id, orders, by_stop, observed)
-    issue_ids = set(db.scalars(select(Issue.order_id).where(Issue.organization_id == user.organization_id,
-        Issue.resolved.is_(False))))
-    return {'count': len(attention_order_ids(orders, attention, issue_ids, by_stop, observed))}
+    attention = order_attention(db, org, orders, by_stop, observed)
+    issues = list(db.scalars(select(Issue).where(Issue.organization_id == org, Issue.resolved.is_(False))))
+    ids = attention_order_ids(orders, attention, {issue.order_id for issue in issues}, by_stop, observed)
+    result = []
+    for order in orders:
+        if order.id not in ids: continue
+        reasons = []
+        for row in attention[order.id]:
+            if row['hidden']: continue
+            deadline = passed_deadline(order, row['flag'], observed, by_stop) if row['flag'] in ('LATE_START', 'AT_RISK') else None
+            text = row['description']
+            if deadline and zone:
+                when = deadline.astimezone(zone).strftime('%b %-d, %-I:%M %p %Z')
+                text = f'Pickup window ended {when}; no pickup recorded.' if row['flag'] == 'LATE_START' else f'Delivery deadline {when} passed; not delivered.'
+            reasons.append({'kind': row['flag'], 'description': text, 'deadline': deadline})
+        if not any(row['key'] == 'DUE' for row in attention[order.id]) and (reminder := due_pickup(order, by_stop, observed)):
+            reasons.append({'kind': 'DUE', 'description': reminder['description']})
+        reasons += [{'kind': 'ISSUE', 'description': issue.description} for issue in issues if issue.order_id == order.id]
+        result.append((order, reasons))
+    return result
+
+
+@router.get('/order-attention-count', response_model=dict[str, int])
+def order_attention_count(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
+    return {'count': len(open_order_attention(db, user.organization_id, now()))}
+
+
+@router.get('/order-attention', response_model=list[OrderAttentionView])
+def order_attention_list(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
+    """Why each open Order needs a dispatcher, including Orders whose pickup or delivery time has passed."""
+    _, config = company_settings(db, user)
+    return [{'order_id': order.id, 'reasons': reasons} for order, reasons in open_order_attention(db, user.organization_id, now(), ZoneInfo(config.time_zone))]
 
 
 @router.get('/monitor', response_model=MonitorView)

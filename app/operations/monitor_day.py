@@ -23,6 +23,11 @@ def due_pickup(order, visits, observed):
 
 def alert_time(order, flag, observed, visits=None):
     """Use the missed deadline for derived alerts instead of the order creation time."""
+    return passed_deadline(order, flag, observed, visits) or getattr(order, 'updated_at', order.created_at)
+
+
+def passed_deadline(order, flag, observed, visits=None):
+    """Earliest passed window end of a pending pickup (LATE_START) or delivery (AT_RISK); None while only a late arrival is planned."""
     kind = {'LATE_START': 'PICKUP', 'AT_RISK': 'DROPOFF'}.get(flag)
     visits = visits or {}
     def pending(stop):
@@ -31,4 +36,4 @@ def alert_time(order, flag, observed, visits=None):
     deadlines = [datetime.fromisoformat(stop['window_end']) for stop in order.facts['stops']
         if stop['kind'] == kind and stop.get('window_end') and pending(stop)]
     passed = [at for at in deadlines if at <= observed]
-    return min(passed) if passed else getattr(order, 'updated_at', order.created_at)
+    return min(passed) if passed else None

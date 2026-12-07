@@ -137,3 +137,99 @@ def test_archived_order_can_be_listed_and_restored(setup):
     assert check(w['client'].get(BASE + '/orders?archived=true')) == []
     again = post(w['client'], BASE + f'/orders/{order["id"]}/restore', {'version': restored['version']})
     assert again.status_code == 409, again.text
+
+
+def route_of(w, route):
+    return next(row for row in check(w['client'].get(BASE + '/routes')) if row['id'] == route['id'])
+
+
+def test_dispatcher_cancels_assigned_order_and_its_planned_route_closes(setup):
+    w = setup
+    order = new_order(w)
+    route = assign(w, order)
+    current = check(w['client'].get(BASE + f'/orders/{order["id"]}'))
+    cancelled = check(post(w['client'], BASE + f'/orders/{order["id"]}/cancel', {'version': current['version']}))
+    assert cancelled['status'] == 'CANCELLED' and cancelled['route_id'] is None
+    closed = route_of(w, route)
+    assert closed['status'] == 'CANCELLED' and closed['stops'] == [] and closed['generation'] == route['generation'] + 1
+    again = post(w['client'], BASE + f'/orders/{order["id"]}/cancel', {'version': cancelled['version']})
+    assert again.status_code == 409, again.text
+
+
+def test_cancelling_one_order_keeps_the_rest_of_its_route_in_sequence(setup):
+    w = setup
+    one, two = new_order(w), new_order(w)
+    route = assign(w, one)
+    route = assign(w, two, route)
+    two_stops = {stop['id'] for stop in two['facts']['stops']}
+    kept = [visit['id'] for visit in route_of(w, route)['stops'] if visit['stop_id'] not in two_stops]
+    current = check(w['client'].get(BASE + f'/orders/{two["id"]}'))
+    check(post(w['client'], BASE + f'/orders/{two["id"]}/cancel', {'version': current['version']}))
+    after = route_of(w, route)
+    assert after['status'] == 'PLANNED'
+    assert [visit['id'] for visit in after['stops']] == kept
+    assert [visit['position'] for visit in after['stops']] == list(range(len(kept)))
+    assert check(w['client'].get(BASE + f'/orders/{one["id"]}'))['status'] == 'ASSIGNED'
+
+
+def test_dispatcher_cancels_in_progress_order_and_driver_reviews_the_route(setup):
+    from datetime import datetime, timezone
+    w, mobile = setup, setup['mobile']
+    one, two = new_order(w), new_order(w)
+    route = assign(w, one)
+    route = assign(w, two, route)
+    route = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/start', {
+        'version': route['version'], 'generation': route['generation'], 'supports_live_updates': True}))
+    visit = route['stops'][0]
+    now = lambda: datetime.now(timezone.utc).isoformat()
+    route = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{visit["id"]}/arrive', {
+        'version': route['version'], 'generation': route['generation'], 'captured_at': now()}))
+    route = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{visit["id"]}/complete', {
+        'version': route['version'], 'generation': route['generation'], 'captured_at': now(),
+        'quantities': {item['id']: item['quantity'] for item in route['items'] if item['pickup_id'] == visit['stop_id']}}))
+    # Cancel the Order the driver has already picked up; its visits leave the live Route.
+    picked = next(o for o in (one, two) if visit['stop_id'] in {stop['id'] for stop in o['facts']['stops']})
+    other = two if picked is one else one
+    current = check(w['client'].get(BASE + f'/orders/{picked["id"]}'))
+    assert current['status'] == 'IN_PROGRESS'
+    cancelled = check(post(w['client'], BASE + f'/orders/{picked["id"]}/cancel', {'version': current['version']}))
+    assert cancelled['status'] == 'CANCELLED' and cancelled['route_id'] is None
+    stale = post(mobile, BASE + f'/driver/routes/{route["id"]}/acknowledge', {'version': route['version'], 'generation': route['generation']})
+    assert stale.status_code == 409, stale.text
+    live = route_of(w, route)
+    other_stops = {stop['id'] for stop in other['facts']['stops']}
+    assert live['status'] == 'IN_PROGRESS' and {v['stop_id'] for v in live['stops']} == other_stops
+    blocked = post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{live["stops"][0]["id"]}/arrive', {
+        'version': live['version'], 'generation': live['generation'], 'captured_at': now()})
+    assert blocked.status_code == 409 and 'Review' in blocked.text
+    check(post(mobile, BASE + f'/driver/routes/{route["id"]}/acknowledge', {'version': live['version'], 'generation': live['generation']}))
+    notes = check(mobile.get(BASE + '/driver/notifications'))
+    assert any(note['title'] == 'Order cancelled' for note in (notes['items'] if isinstance(notes, dict) else notes))
+    # Cancelling the last open Order closes the Route.
+    current = check(w['client'].get(BASE + f'/orders/{other["id"]}'))
+    check(post(w['client'], BASE + f'/orders/{other["id"]}/cancel', {'version': current['version']}))
+    assert route_of(w, route)['status'] == 'CANCELLED'
+
+
+def test_shipper_cannot_cancel_an_assigned_order(setup):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from conftest import HEADERS, login
+    w = setup
+    order = new_order(w)
+    assign(w, order)
+    current = check(w['client'].get(BASE + f'/orders/{order["id"]}'))
+    with TestClient(app, headers=HEADERS) as portal:
+        login(portal, 'customer', 'acme', w['shipper']['email'], w['shipper']['initial_password'])
+        refused = post(portal, BASE + f'/orders/{order["id"]}/cancel', {'version': current['version']})
+    assert refused.status_code == 409, refused.text
+    assert check(w['client'].get(BASE + f'/orders/{order["id"]}'))['status'] == 'ASSIGNED'
+
+
+def test_cancelled_order_cannot_be_edited(setup):
+    w = setup
+    order = new_order(w)
+    cancelled = check(post(w['client'], BASE + f'/orders/{order["id"]}/cancel', {'version': order['version']}))
+    refused = w['client'].put(BASE + f'/orders/{order["id"]}', json={'version': cancelled['version'], 'booking': cancelled['facts']}, headers={'Idempotency-Key': str(uuid4())})
+    assert refused.status_code == 409 and 'Rebook it as a new order' in refused.text, refused.text
+    assert check(w['client'].get(BASE + f'/orders/{order["id"]}'))['version'] == cancelled['version']

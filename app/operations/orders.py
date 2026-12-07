@@ -187,6 +187,8 @@ def update_order(db, actor, identity, data, key):
         company_lock(db, actor)
         booking = prepare_booking(db, actor, requested)
         row = visible_order(db, actor, identity, True); version(row, data.version)
+        # A cancelled Order stays as it was cancelled; booking it again makes a new Order.
+        if row.status == 'CANCELLED': raise HTTPException(409, 'Cancelled orders can’t be changed. Rebook it as a new order.')
         if actor.role == 'SHIPPER' and row.status != 'NEW':
             raise HTTPException(409, 'Only unassigned orders can be edited. Ask the dispatcher to revise this order.')
         revision_route = None
@@ -229,13 +231,41 @@ def update_order(db, actor, identity, data, key):
 
 
 def cancel_order(db, actor, identity, data, key):
+    """Dispatchers cancel any open Order, taking it off its Route; Shippers cancel only unassigned ones."""
     def run():
         company_lock(db, actor)
         row = visible_order(db, actor, identity, True); version(row, data.version)
-        if row.status != 'NEW': raise HTTPException(409, 'Only unassigned orders can be cancelled. Unassign it first.')
+        if row.status in {'COMPLETED', 'CANCELLED'}: raise HTTPException(409, f'This order is already {row.status.lower()}.')
+        if row.status != 'NEW' and actor.role != 'DISPATCHER': raise HTTPException(409, 'Only unassigned orders can be cancelled. Contact dispatch to cancel it.')
+        if row.route_id: leave_route(db, actor, row)
         row.status = 'CANCELLED'; changed(db, actor, row, 'order.cancelled')
         return order_view(row, actor)
     return command(db, actor, key, 'order-cancel:' + str(identity), data.model_dump(), run)
+
+
+def leave_route(db, actor, row):
+    """A cancelled Order's visits leave its Route; the others keep their sequence and a Route with no open Order closes."""
+    tenant = actor.organization_id
+    route = record(db, Route, actor, row.route_id, True)
+    stop_ids = set(db.scalars(select(OrderStop.id).where(OrderStop.organization_id == tenant, OrderStop.order_id == row.id)))
+    db.execute(delete(RouteStop).where(RouteStop.organization_id == tenant, RouteStop.route_id == route.id, RouteStop.stop_id.in_(stop_ids)))
+    row.route_id = None
+    db.flush()
+    visits = list(db.scalars(select(RouteStop).where(RouteStop.organization_id == tenant, RouteStop.route_id == route.id).order_by(RouteStop.position)))
+    for visit in visits: visit.position += 10000
+    db.flush()
+    for position, visit in enumerate(visits): visit.position = position
+    removed = {str(identity) for identity in stop_ids}
+    plan = {**route.plan, 'stops': [s for s in route.plan.get('stops', []) if s['stop_id'] not in removed], 'revision': int(route.plan.get('revision', 1)) + 1}
+    others = set(db.scalars(select(Order.status).where(Order.organization_id == tenant, Order.route_id == route.id)))
+    if others & {'NEW', 'ASSIGNED', 'IN_PROGRESS'}:
+        # The driver reviews a live Route before the next visit, as after a live insertion.
+        if route.status == 'IN_PROGRESS' and plan.get('live_updates_supported'): plan['requires_acknowledgement'] = True
+    elif 'COMPLETED' in others: route.status, route.completed_at = 'COMPLETED', now()
+    else: route.status, route.locked = 'CANCELLED', False
+    route.plan, route.generation = plan, route.generation + 1
+    changed(db, actor, route, 'route.order_cancelled')
+    if route.status == 'COMPLETED': changed(db, actor, route, 'route.completed')
 
 
 def archive_order(db, actor, identity, data, key):

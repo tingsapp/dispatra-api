@@ -84,12 +84,19 @@ def reconcile(db,actor,seen):
         if question and (not route or question.route_id!=route.id or question.generation!=route.generation):
             close(db,actor,row,'The assignment changed; this observation belongs to the previous route.',superseded=True);continue
         if row.kind=='START_OVERDUE' and route and route.started_at:close(db,actor,row,'Route start is recorded.');continue
+        # A fix that moves the time later ends an overdue observation; it is not waiting for the driver.
+        if row.kind=='START_OVERDUE' and route and route.status=='PLANNED' and route.planned_at>now():
+            close(db,actor,row,'The planned start moved later; the route start is no longer overdue.',superseded=True);continue
         if row.stop_id:
             visit=db.scalar(select(RouteStop).where(RouteStop.organization_id==actor.organization_id,RouteStop.stop_id==row.stop_id,
                 RouteStop.route_id==order.route_id))
             if not visit:close(db,actor,row,'Assignment or published visit changed; review the new plan.',superseded=True);continue
             if visit.status=='COMPLETED' or row.kind in {'ARRIVAL_OVERDUE','ARRIVAL_RISK','TRAFFIC_RISK','ARRIVAL_UNCONFIRMED'} and visit.arrived_at:
                 close(db,actor,row,'Recorded stop progress verifies this timing observation has ended.');continue
+            if row.kind=='ARRIVAL_OVERDUE':
+                booked_stop=db.get(OrderStop,row.stop_id);due=deadline(order,booked_stop) if booked_stop else None
+                if due and due>now():
+                    close(db,actor,row,'The booked arrival deadline moved later; arrival is no longer overdue.',superseded=True);continue
             if row.kind in {'ARRIVAL_RISK','TRAFFIC_RISK'}:
                 estimate=db.scalar(select(RouteEstimate).where(RouteEstimate.organization_id==actor.organization_id,RouteEstimate.route_id==order.route_id))
                 first=db.scalar(select(RouteStop).where(RouteStop.organization_id==actor.organization_id,RouteStop.route_id==order.route_id,RouteStop.status!='COMPLETED').order_by(RouteStop.position).limit(1))

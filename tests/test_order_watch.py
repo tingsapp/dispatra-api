@@ -213,6 +213,34 @@ def test_current_prediction_can_resolve_risk_but_stale_prediction_cannot(setup):
     review(w);assert not any(r['kind']=='TRAFFIC_RISK' for r in owner_reports(w))
 
 
+def test_moving_a_deadline_or_planned_start_later_clears_the_overdue_alert(setup,monkeypatch):
+    w=setup;order=new_order(w,scheduled_at=now().isoformat());route=assign(w,order)
+    def deadlines(at):
+        with Session(owner_engine) as db,db.begin():
+            row=db.get(Order,UUID(order['id']))
+            for stop in db.scalars(select(OrderStop).where(OrderStop.order_id==row.id)):stop.data={**stop.data,'window_end':at.isoformat()}
+            row.facts={**row.facts,'stops':[{**stop,'window_end':at.isoformat()} for stop in row.facts['stops']]}
+    def attention():
+        login(w['client'],'dispatch','acme','dispatcher')
+        return [r['description'] for r in check(w['client'].get(BASE+'/monitor'))['needs_attention']]
+    def open_kinds():return {r['kind'] for r in owner_reports(w)}
+    # The planned start passed: the dispatcher moving it later ends the alert without waiting for the driver.
+    monkeypatch.setattr(scan,'now',lambda:now()+timedelta(minutes=10));review(w)
+    assert 'START_OVERDUE' in open_kinds()
+    with Session(owner_engine) as db,db.begin():db.get(Route,UUID(route['id'])).planned_at=now()+timedelta(hours=1)
+    monkeypatch.undo();review(w)
+    assert 'START_OVERDUE' not in open_kinds()
+    # The booked deadline passed: moving it later ends the alert and its Needs Attention row.
+    route=check(post(w['mobile'],BASE+f'/driver/routes/{route["id"]}/start',dict(version=route['version'],generation=route['generation'])))
+    deadlines(now()-timedelta(minutes=5));review(w)
+    assert 'ARRIVAL_OVERDUE' in open_kinds() and any(d.startswith('Arrival deadline passed') for d in attention())
+    deadlines(now()+timedelta(hours=3));review(w)
+    assert 'ARRIVAL_OVERDUE' not in open_kinds() and not any(d.startswith('Arrival deadline passed') for d in attention())
+    login(w['client'],'dispatch','acme','dispatcher')
+    history=check(w['client'].get(BASE+'/operational/issues',params={'status':'ALL'}))['items']
+    assert {r['status'] for r in history if r['kind'] in ('START_OVERDUE','ARRIVAL_OVERDUE')}=={'SUPERSEDED'}
+
+
 def test_early_arrival_waiting_before_booked_service_is_not_an_overrun(setup,monkeypatch):
     w=setup;order=new_order(w,scheduled_at=(now()+timedelta(hours=1)).isoformat());route=assign(w,order)
     route=check(post(w['mobile'],BASE+f'/driver/routes/{route["id"]}/start',dict(version=route['version'],generation=route['generation'])))

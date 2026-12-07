@@ -1056,6 +1056,21 @@ class MonitorRoute(BaseModel):
     estimate: TrafficEstimateView | None = None
 
 
+class OrderAttentionReason(BaseModel):
+    # PRICING, LATE_START (pickup window passed), AT_RISK (delivery deadline missed), DUE (scheduled pickup reached),
+    # NO_DRIVER, OPERATIONAL or ISSUE (an unresolved driver report).
+    kind: str
+    description: str
+    # LATE_START/AT_RISK only: the pickup window or delivery deadline that already passed. Null for an AT_RISK whose
+    # planned arrival is after a deadline still ahead.
+    deadline: AwareDatetime | None = None
+
+
+class OrderAttentionView(BaseModel):
+    order_id: UUID
+    reasons: list[OrderAttentionReason]
+
+
 class MonitorIssue(BaseModel):
     # `id` and `version` are set only for reported Issues, which a dispatcher resolves with POST /issues/{id}/resolve.
     id: UUID | None = None
