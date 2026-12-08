@@ -1,3 +1,5 @@
+Published 2026-12-08T17:26Z as client_fixes_20261208: web 7c05390 only (/prototype New Order links single-stop packages before validating, as the API path does; rate card ids are random UUIDs instead of Date.now). No API files, migration (0079) or restart; previous assets kept. Checks: deploy confirmed the served bundle carries the UUID id and released features; public index and bundle match the candidate; availability ok; homepage loads. Backup /var/backups/dispatra/client-fixes-20261208T172604Z; previous web /opt/dispatra/.web-client-fixes-old-d43aa611-275f-4e22-91b4-299b7f2e8d2c; stage ../work/client-fixes-release-20261208.
+
 2026-12-08 VM code-repair client copy re-synced to 013cf65 (green suite); code repair can publish client fixes again. VM tz data 2026f and the API's zoneinfo put America/Vancouver at UTC−7 (MST) all year; Node 20 locally still uses 2025b (UTC−8 in winter). Backup /var/backups/dispatra/client-source-sync-20261208T170943Z.
 Checks: the repair suite (npm test, tsc, vite build) on the VM passes, 841 tests, 571 s, no OOM; live services active, availability ok. The six OOM kills at 16:50–16:56Z were test runs before the fix.
 
