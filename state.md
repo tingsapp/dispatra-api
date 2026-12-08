@@ -1,3 +1,6 @@
+2026-12-08 VM code-repair client copy re-synced to 013cf65 (green suite); code repair can publish client fixes again. VM tz data 2026f and the API's zoneinfo put America/Vancouver at UTC−7 (MST) all year; Node 20 locally still uses 2025b (UTC−8 in winter). Backup /var/backups/dispatra/client-source-sync-20261208T170943Z.
+Checks: the repair suite (npm test, tsc, vite build) on the VM passes, 841 tests, 571 s, no OOM; live services active, availability ok. The six OOM kills at 16:50–16:56Z were test runs before the fix.
+
 2026-12-08 VM code-repair source: /opt/dispatra/client src/tests/public and top files synced to released client 6f337ca (was an Oct–Nov tree, so Dec 5 repairs rebuilt stale code over released web); .env.production, node_modules (package-lock unchanged), dist and backups kept. No service restart, live web untouched. Backup /var/backups/dispatra/client-source-sync-20261208T045213Z; stage /opt/dispatra/client-sync-20261208.
 Checks: VM snapshot files hash-equal 6f337ca (566); tsc and vite build on the VM pass with the same chunks and feature markers as live (bytes differ: VM vite 6.4.6/tailwind 4.3.5 vs local 6.4.3/4.3.3). Client repairs now run the HEAD npm test script, which has pre-existing failures, so they will be refused until those pass.
 
