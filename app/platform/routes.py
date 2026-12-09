@@ -6,7 +6,7 @@ from app.models import User
 from app.routes import DB, OperationKey
 from app.schemas import OrganizationCreate, OrganizationView
 from . import service, queries, overview
-from .schemas import (CompanySummary, CompanyDetail, CompanyUpdate, VersionCommand, DispatcherView, DispatcherCredentialView,
+from .schemas import (CompanySummary, CompanyDetail, CompanyUpdate, VersionCommand, CompanyRecovery, DispatcherView, DispatcherCredentialView,
     DispatcherCreate, DispatcherUpdate, SessionRevocation, AuditEntry, CompanyOverviewUpdate, CompanyOverviewView)
 
 # Every endpoint requires a ADMIN session; company roles receive 403.
@@ -49,6 +49,12 @@ def suspend_company(organization_id: UUID, data: VersionCommand, db: DB, idempot
 @router.post('/{organization_id}/activate', response_model=CompanyDetail)
 def activate_company(organization_id: UUID, data: VersionCommand, db: DB, idempotency_key: OperationKey, user: Owner):
     return service.set_company_status(db, user, organization_id, True, data, idempotency_key)
+
+
+@router.post('/{organization_id}/recover', response_model=CompanyDetail,
+             description='Recover a company account its dispatcher deleted: reopens the workspace and its sign-ins. API keys stay revoked; resume the subscription separately.')
+def recover_company(organization_id: UUID, data: CompanyRecovery, db: DB, idempotency_key: OperationKey, user: Owner):
+    return service.recover_company(db, user, organization_id, data, idempotency_key)
 
 
 @router.get('/{organization_id}/audit', response_model=list[AuditEntry])

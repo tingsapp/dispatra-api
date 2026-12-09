@@ -17,7 +17,7 @@ from .models import Event, Notification
 PENDING = 'dispatra_events'
 # Account, credential and platform administration actions are audited but never fanned out.
 PRIVATE = ('session.', 'password.', 'dispatcher.', 'platform_owner.', 'technical.', 'demo.', 'company.', 'subscription.',
-    'organization.created', 'organization.activated', 'organization.suspended', 'organization.trial_')
+    'organization.created', 'organization.activated', 'organization.suspended', 'organization.deleted', 'organization.recovered', 'organization.trial_')
 ACTOR_TYPES = {'USER', 'SYSTEM', 'AGENT'}
 
 

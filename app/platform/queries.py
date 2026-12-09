@@ -34,7 +34,8 @@ def companies(db, search=None, status=None, after=None, limit=50):
 
 
 def _org(org):
-    return {key: getattr(org, key) for key in ('id', 'slug', 'name', 'active', 'workspace_enabled', 'payment_required', 'version', 'created_at', 'updated_at', 'trial_started_at', 'trial_ends_at', 'trial_activated_at', 'deleted_at', 'deletion_reason', 'deletion_note')}
+    return {key: getattr(org, key) for key in ('id', 'slug', 'name', 'active', 'workspace_enabled', 'payment_required', 'version', 'created_at', 'updated_at', 'trial_started_at', 'trial_ends_at', 'trial_activated_at', 'deleted_at', 'deletion_reason', 'deletion_note')} | {
+        'deleted_login_id': (org.deletion_restore or {}).get('login_id') if org.deleted_at else None}
 
 
 def company_detail(db, org):

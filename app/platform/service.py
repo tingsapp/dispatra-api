@@ -86,7 +86,7 @@ def apply_company_details(db, actor, org, data):
 
 
 def apply_company_access(db, actor, org, active):
-    if active and org.deleted_at: raise HTTPException(409, 'The dispatcher deleted this company account. It cannot be reactivated.')
+    if active and org.deleted_at: raise HTTPException(409, 'The dispatcher deleted this company account. Recover it instead.')
     expired_trial = org.trial_ends_at is not None and org.trial_activated_at is None and org.trial_ends_at <= now()
     org.active = active
     if not active or expired_trial:
@@ -105,6 +105,20 @@ def set_company_status(db, actor, organization_id, active, data, key):
         db.flush()
         return queries.company_detail(db, org)
     result = once(db, actor, key, f'platform-company-{"activate" if active else "suspend"}:{organization_id}', data.model_dump(), run)
+    return queries.include_company_details(db, organization_id, result)
+
+
+def recover_company(db, actor, organization_id, data, key):
+    """Reopen a company account its dispatcher deleted, with the sign-ins and mailboxes deletion switched off."""
+    def run():
+        from app.account_deletion import recover_company_account
+        company_lock(db, SimpleNamespace(organization_id=organization_id))
+        org = company(db, organization_id, True); expect(org, data.version, 'Company')
+        recover_company_account(db, actor, org, data.login_id)
+        org.version += 1; org.updated_at = now()
+        db.flush()
+        return queries.company_detail(db, org)
+    result = once(db, actor, key, f'platform-company-recover:{organization_id}', data.model_dump(), run)
     return queries.include_company_details(db, organization_id, result)
 
 
@@ -127,6 +141,8 @@ def dispatcher(db, organization_id, user_id, lock=False):
 def serialize_lock(db, organization_id):
     # Serializes account changes per company so dispatcher limits cannot race.
     company_lock(db, SimpleNamespace(organization_id=organization_id))
+    if db.scalar(select(Organization.deleted_at).where(Organization.id == organization_id)):
+        raise HTTPException(409, 'The dispatcher deleted this company account. Recover it before changing it.')
 
 
 def ensure_dispatcher_capacity(db, organization_id, activating=None):

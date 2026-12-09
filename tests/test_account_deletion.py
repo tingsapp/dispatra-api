@@ -43,7 +43,7 @@ def test_deletion_closes_the_workspace_and_releases_the_dispatcher_login(setup):
     assert client.get('/api/v1/auth/me').status_code == 401
     assert w['mobile'].get('/api/v1/auth/me').status_code == 401
     with TestClient(app, headers=HEADERS) as again:
-        refused = again.post('/api/v1/auth/login', json=dict(portal='dispatch', login_id='dispatcher', password=PASSWORD))
+        refused = again.post('/api/v1/auth/login', json=dict(portal='dispatch', organization='acme', login_id='dispatcher', password=PASSWORD))
         assert refused.status_code == 401
     with owner_engine.connect() as db:
         org = db.execute(text("SELECT active, deleted_at IS NOT NULL, deletion_reason, deletion_note FROM organizations WHERE slug='acme'")).one()
@@ -85,3 +85,28 @@ def test_deletion_cancels_the_company_subscription(client, stripe):
     assert stripe['subscriptions']['sub_1']['status'] == 'canceled'
     with Session(owner_engine) as db:
         assert db.get(CompanySubscription, UUID(org['id'])).status == 'CANCELLED'
+
+
+def test_platform_owner_recovers_a_deleted_account(setup):
+    client = setup['client']
+    active = "SELECT count(*) FROM users WHERE organization_id=(SELECT id FROM organizations WHERE slug='acme') AND active"
+    with owner_engine.connect() as db: before = db.scalar(text(active))
+    check(delete(client))
+    login(client)
+    acme = next(row for row in check(client.get('/api/v1/platform/organizations')) if row['slug'] == 'acme')
+    assert acme['deleted_login_id'] == 'dispatcher'
+    edit = client.patch(f'/api/v1/platform/organizations/{acme["id"]}', json={'version': acme['version'], 'name': 'Renamed'}, headers={'Idempotency-Key': 'rename-deleted-company'})
+    assert edit.status_code == 409, edit.text
+    # The released login was registered again, so recovery needs another one.
+    check(post(client, '/api/v1/platform/organizations', dict(name='Northwind', slug='northwind', admin_login='dispatcher', password=PASSWORD)), 201)
+    recover = f'/api/v1/platform/organizations/{acme["id"]}/recover'
+    taken = post(client, recover, {'version': acme['version']})
+    assert taken.status_code == 409, taken.text
+    recovered = check(post(client, recover, {'version': acme['version'], 'login_id': 'acme-dispatch'}))
+    assert (recovered['active'], recovered['deleted_at'], recovered['deletion_reason'], recovered['deleted_login_id']) == (True, None, None, None)
+    with TestClient(app, headers=HEADERS) as again:
+        check(again.post('/api/v1/auth/login', json=dict(portal='dispatch', organization='acme', login_id='acme-dispatch', password=PASSWORD)))
+    with owner_engine.connect() as db:
+        assert db.scalar(text(active)) == before
+        assert db.scalar(text("SELECT deletion_restore FROM organizations WHERE slug='acme'")) is None
+        assert db.scalar(text("SELECT count(*) FROM audit_events WHERE action='organization.recovered'")) == 1

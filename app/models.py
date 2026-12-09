@@ -66,10 +66,12 @@ class Organization(Base):
 
     billing_enrolled: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
     billing_access_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Set when the dispatcher deletes the company account; the workspace stays closed for good.
+    # Set when the dispatcher deletes the company account; the workspace stays closed until the platform owner recovers it.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deletion_reason: Mapped[str | None] = mapped_column(String(40))
     deletion_note: Mapped[str] = mapped_column(Text, default='', server_default='')
+    # What deletion switched off (dispatcher login and phone, user and mailbox ids), used by recovery.
+    deletion_restore: Mapped[dict | None] = mapped_column(JSONB)
 
     @hybrid_property
     def payment_required(self):

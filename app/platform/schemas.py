@@ -24,6 +24,8 @@ class CompanySummary(BaseModel):
     deleted_at: datetime | None = None
     deletion_reason: DeletionReason | None = None
     deletion_note: str = ''
+    # The dispatcher's sign-in email before deletion released it; recovery restores it.
+    deleted_login_id: str | None = None
     version: int
     created_at: datetime
     dispatcher_count: int
@@ -53,6 +55,12 @@ class CompanyUpdate(Input):
 
 class VersionCommand(Input):
     version: Version
+
+
+class CompanyRecovery(Input):
+    version: Version
+    # Needed only when the dispatcher's earlier login is unknown or now belongs to another dispatcher.
+    login_id: LoginID | None = None
 
 
 class DispatcherView(BaseModel):
