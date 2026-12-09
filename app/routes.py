@@ -9,7 +9,8 @@ from .models import User, LoginSession
 from .operations.models import Shipper
 from .schemas import (Login, AccountView, CustomerCreate, TrialSignup,
                       CustomerAccessView, CustomerView, ProfileUpdate, PasswordChange, PasswordReset, DriverLogin, DriverSession,
-                      VerificationView, VerificationCode, PasswordResetRequest, PasswordResetView, PasswordResetCode, PasswordResetResend)
+                      VerificationView, VerificationCode, PasswordResetRequest, PasswordResetView, PasswordResetCode, PasswordResetResend,
+                      AccountDeletionCheck, AccountDeletion, AccountDeletionResult)
 from .security import digest
 
 router = APIRouter(prefix='/api/v1')
@@ -97,6 +98,17 @@ def logout(request: Request, response: Response, db: DB):
 @router.post('/auth/password', status_code=204)
 def password(data: PasswordChange, response: Response, db: DB, user: User = Depends(auth.authenticated)):
     auth.change_password(db, user, data, response)
+
+@router.get('/companies/{slug}/account/deletion', response_model=AccountDeletionCheck)
+def account_deletion_check(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
+    from .account_deletion import pending_work
+    return pending_work(db, user.organization_id)
+
+@router.post('/companies/{slug}/account/deletion', response_model=AccountDeletionResult,
+             description='Delete the company account. Refused while orders, routes, issues or email orders are open; requires the dispatcher password.')
+def delete_account(slug: str, data: AccountDeletion, response: Response, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    from .account_deletion import delete_company_account
+    return delete_company_account(db, user, data, response, idempotency_key)
 
 @router.get('/companies/{slug}/customers', response_model=list[CustomerAccessView])
 def customers(slug: str, db: DB, after: UUID | None = None, limit: int = Query(50, ge=1, le=100), user: User = Depends(auth.dispatcher)):

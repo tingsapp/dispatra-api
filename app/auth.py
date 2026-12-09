@@ -126,7 +126,8 @@ def authenticated(request: Request, db: Session = Depends(session)):
         org = db.get(Organization, user.organization_id)
         if not org: raise HTTPException(401, 'Please sign in.')
         billing_path = (request.url.path in {'/api/v1/auth/me', '/api/v1/auth/password'} or
-            request.url.path in {f'/api/v1/companies/{org.slug}/billing/payments',
+            request.url.path in {f'/api/v1/companies/{org.slug}/account/deletion',
+                f'/api/v1/companies/{org.slug}/billing/payments',
                 f'/api/v1/companies/{org.slug}/billing/subscription',
                 f'/api/v1/companies/{org.slug}/billing/payment-method',
                 f'/api/v1/companies/{org.slug}/billing/payment-method/setup',

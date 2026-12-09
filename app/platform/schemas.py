@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
-from app.schemas import Input, LoginID, Name, Password, CompanyPhone, CompanyAddress
+from app.schemas import Input, LoginID, Name, Password, CompanyPhone, CompanyAddress, DeletionReason
 
 DisplayName = Annotated[str, Field(max_length=160)]
 Version = Annotated[int, Field(ge=1)]
@@ -21,6 +21,9 @@ class CompanySummary(BaseModel):
     trial_started_at: datetime | None = None
     trial_ends_at: datetime | None = None
     trial_activated_at: datetime | None = None
+    deleted_at: datetime | None = None
+    deletion_reason: DeletionReason | None = None
+    deletion_note: str = ''
     version: int
     created_at: datetime
     dispatcher_count: int

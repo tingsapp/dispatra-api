@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 from datetime import datetime
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field, EmailStr, StrictBool, field_validator, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, EmailStr, StrictBool, field_validator, model_validator, TypeAdapter
 
 Name = Annotated[str, Field(min_length=1, max_length=160)]
 LoginID = Annotated[str, Field(min_length=3, max_length=254, pattern=r'^[a-z0-9][a-z0-9@._+-]*$')]
@@ -116,6 +116,27 @@ class CustomerAccessView(CustomerView):
 class PasswordChange(Input):
     current_password: Annotated[str, Field(min_length=1, max_length=128)]
     new_password: Password
+
+DeletionReason = Literal['NOT_NEEDED', 'TOO_EXPENSIVE', 'MISSING_FEATURES', 'SWITCHING', 'BUSINESS_CLOSED', 'OTHER']
+
+class AccountDeletionCheck(BaseModel):
+    open_orders: int
+    open_routes: int
+    unresolved_issues: int
+    email_orders_to_review: int
+    can_delete: bool
+
+class AccountDeletion(Input):
+    reason: DeletionReason
+    details: Annotated[str, Field(max_length=1000)] = ''
+    password: Annotated[str, Field(min_length=1, max_length=128)]
+    @model_validator(mode='after')
+    def explain_other(self):
+        if self.reason == 'OTHER' and not self.details: raise ValueError('Tell us why you are deleting the account.')
+        return self
+
+class AccountDeletionResult(BaseModel):
+    deleted_at: datetime
 
 class PasswordReset(Input):
     password: Password

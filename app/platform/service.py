@@ -86,6 +86,7 @@ def apply_company_details(db, actor, org, data):
 
 
 def apply_company_access(db, actor, org, active):
+    if active and org.deleted_at: raise HTTPException(409, 'The dispatcher deleted this company account. It cannot be reactivated.')
     expired_trial = org.trial_ends_at is not None and org.trial_activated_at is None and org.trial_ends_at <= now()
     org.active = active
     if not active or expired_trial:

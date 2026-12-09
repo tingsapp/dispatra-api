@@ -72,7 +72,14 @@ def claim(identity):
         row = db.scalar(select(CompanyBilling).where(CompanyBilling.organization_id == identity).with_for_update())
         if not row or not row.consented_at or (row.lease_until and row.lease_until > now()): return None
         agreement = db.scalar(select(CompanySubscription).where(CompanySubscription.organization_id == identity).with_for_update())
-        if agreement.status == 'NOT_SUBSCRIBED' and agreement.version == row.setup_terms_version:
+        if org.deleted_at and agreement.status == 'ACTIVE':
+            # A deleted company account ends its subscription; the remote cancel follows from this status.
+            agreement.status = 'CANCELLED'
+            agreement.version += 1
+            agreement.updated_at = now()
+            row.pending = None
+            db.add(AuditEvent(organization_id=identity, entity_id=identity, action='subscription.company_cancelled'))
+        if agreement.status == 'NOT_SUBSCRIBED' and not org.deleted_at and agreement.version == row.setup_terms_version:
             agreement.status = 'ACTIVE'
             agreement.starts_on = agreement.starts_on or (org.trial_ends_at or now()).date()
             agreement.version += 1

@@ -50,7 +50,8 @@ class CompanySubscription(Base):
 
 class Organization(Base):
     __tablename__ = 'organizations'
-    __table_args__ = (CheckConstraint('trial_duration_days BETWEEN 1 AND 365', name='organizations_trial_duration_days_check'), CheckConstraint("(trial_started_at IS NULL AND trial_ends_at IS NULL AND trial_activated_at IS NULL) OR (trial_started_at IS NOT NULL AND trial_ends_at IS NOT NULL AND trial_ends_at > trial_started_at AND (trial_activated_at IS NULL OR trial_activated_at >= trial_started_at))", name='trial_dates'),)
+    __table_args__ = (CheckConstraint('trial_duration_days BETWEEN 1 AND 365', name='organizations_trial_duration_days_check'), CheckConstraint("(trial_started_at IS NULL AND trial_ends_at IS NULL AND trial_activated_at IS NULL) OR (trial_started_at IS NOT NULL AND trial_ends_at IS NOT NULL AND trial_ends_at > trial_started_at AND (trial_activated_at IS NULL OR trial_activated_at >= trial_started_at))", name='trial_dates'),
+        CheckConstraint("(deleted_at IS NULL AND deletion_reason IS NULL) OR (deleted_at IS NOT NULL AND NOT active AND deletion_reason IN ('NOT_NEEDED','TOO_EXPENSIVE','MISSING_FEATURES','SWITCHING','BUSINESS_CLOSED','OTHER'))", name='organization_deletion'),)
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     slug: Mapped[str] = mapped_column(String(63), unique=True)
     name: Mapped[str] = mapped_column(String(160))
@@ -65,6 +66,10 @@ class Organization(Base):
 
     billing_enrolled: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
     billing_access_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when the dispatcher deletes the company account; the workspace stays closed for good.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deletion_reason: Mapped[str | None] = mapped_column(String(40))
+    deletion_note: Mapped[str] = mapped_column(Text, default='', server_default='')
 
     @hybrid_property
     def payment_required(self):
