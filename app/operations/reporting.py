@@ -231,10 +231,11 @@ def order_attention_list(slug: str, db: DB, user: User = Depends(auth.dispatcher
 
 @router.get('/monitor', response_model=MonitorView)
 def monitor(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
-    from .monitor_day import day_bounds, due_pickup, alert_time
+    from .monitor_day import day_bounds, due_pickup, alert_time, overdue, OPEN_STATES
     observed_at = now()
     _, company_config = company_settings(db, user)
-    start, end = day_bounds(observed_at, ZoneInfo(company_config.time_zone))
+    zone = ZoneInfo(company_config.time_zone)
+    start, end = day_bounds(observed_at, zone)
     today = (Order.organization_id == user.organization_id, Order.archived_at.is_(None),
         Order.scheduled_at >= start, Order.scheduled_at < end, Order.status != 'CANCELLED')
     today_ids = select(Order.id).where(*today)
@@ -271,6 +272,9 @@ def monitor(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
     for order in orders:
         if not any(row.get('key') == 'DUE' for row in attention.get(order.id, ())) and (reminder := due_pickup(order, visits_by_stop, observed_at)):
             needs_attention.append(reminder)
+    # Open Orders from earlier company days stay off the map but remain dispatcher work.
+    needs_attention.extend(overdue(o, zone) for o in db.scalars(select(Order).where(Order.organization_id == user.organization_id,
+        Order.archived_at.is_(None), Order.scheduled_at < start, Order.status.in_(list(OPEN_STATES))).order_by(Order.scheduled_at, Order.id).limit(100)))
     needs_attention.sort(key=lambda item: (item['at'], str(item.get('id') or item['order_id']) + item['kind']), reverse=True)
     return {'drivers':[{'id':str(d.id),'name':d.name,'vehicle_id':str(d.vehicle_id) if d.vehicle_id else None,
         'on_duty':d.id in active_duty_ids,

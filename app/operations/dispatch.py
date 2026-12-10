@@ -140,6 +140,8 @@ def plan_route(db, actor, orders, driver, vehicle, planned_at, road=True, origin
 
 def rebuild(db, actor, route, orders, driver, vehicle, planned_at):
     from app.dispatch.candidates import position
+    # A planned Route left from an earlier time cannot begin in the past; re-plan it from now.
+    planned_at = max(planned_at, now())
     origin, _ = position(db, actor, driver, vehicle)
     if origin is None: raise HTTPException(409, 'No vehicle location. Set a parking address or get fresh driver GPS.')
     plan = plan_route(db, actor, orders, driver, vehicle, planned_at, origin=origin)

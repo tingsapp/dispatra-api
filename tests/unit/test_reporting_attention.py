@@ -79,3 +79,24 @@ def test_due_pickup_warning_is_hidden_once_dismissed_at_current_order_version():
     hidden = rows([SimpleNamespace(order_id=order.id, key='DUE', order_version=2, severity=None)])
     assert [(row['key'], row['hidden']) for row in hidden] == [('DUE', True)]
     assert reporting.attention_order_ids([order], {order.id: hidden}, set(), {}, AT) == set()
+
+
+def test_monitor_lists_open_orders_from_earlier_days_as_overdue():
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+    from uuid import uuid4
+    from app.operations import reporting
+    stale = SimpleNamespace(id=uuid4(), status='ASSIGNED', scheduled_at=datetime(2026, 11, 10, 20, tzinfo=timezone.utc))
+    db = Mock()
+    # Only the earlier-day query (an upper bound without a lower one) returns the stale Order.
+    db.scalars.side_effect = lambda query: [stale] if 'orders.scheduled_at <' in str(query) and 'orders.scheduled_at >=' not in str(query) else []
+    with patch.object(reporting, 'now', return_value=AT), \
+         patch.object(reporting, 'company_settings', return_value=(None, SimpleNamespace(time_zone='America/Vancouver'))), \
+         patch.object(reporting, 'order_attention', return_value={}), \
+         patch('app.order_watch.estimates.collect', return_value={}):
+        result = reporting.monitor('acme', db, SimpleNamespace(organization_id=uuid4()))
+    assert result['orders'] == result['routes'] == []
+    assert [(i['order_id'], i['kind'], i['at']) for i in result['needs_attention']] == [(str(stale.id), 'OVERDUE', stale.scheduled_at)]
+    query = next(c.args[0] for c in db.scalars.call_args_list if 'orders.scheduled_at >=' not in str(c.args[0]) and 'orders.scheduled_at <' in str(c.args[0]))
+    assert {'NEW', 'ASSIGNED', 'IN_PROGRESS'} <= set(v for value in query.compile().params.values() for v in (value if isinstance(value, list) else [value]))
+    assert 'orders.archived_at IS NULL' in str(query)

@@ -119,7 +119,7 @@ Check tenant ownership, active accounts, driver duty/work state, vehicle type/eq
 
 ## 8. Routes and driver execution
 
-Optimize multiple Orders with pickup/drop-off precedence, capacity, time windows, service duration, locked visits, distance, and ETA. Return stable RouteStops with planned loads and revision. Locked planned Routes cannot change. Executing Routes accept the explicit, versioned live-insertion command described below; completed visits, the next committed visit and cargo custody remain protected, and drivers must acknowledge the updated plan before further execution. The Driver app receives only its own assignment and allowed actions. Route start needs online validation; authorized work on a started cached Route may continue offline. Failed pickup dependencies and exception history remain explicit.
+Optimize multiple Orders with pickup/drop-off precedence, capacity, time windows, service duration, locked visits, distance, and ETA. Return stable RouteStops with planned loads and revision. Locked planned Routes cannot change. Re-planning an unstarted planned Route (assignment, Order edit or removal) never starts it earlier than now, so a Route left from an earlier time is planned from the present (2026-12-10). Executing Routes accept the explicit, versioned live-insertion command described below; completed visits, the next committed visit and cargo custody remain protected, and drivers must acknowledge the updated plan before further execution. The Driver app receives only its own assignment and allowed actions. Route start needs online validation; authorized work on a started cached Route may continue offline. Failed pickup dependencies and exception history remain explicit.
 
 ## 9. POD and completion
 

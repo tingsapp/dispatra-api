@@ -52,8 +52,9 @@ def way_fact(order, match, on_the_way, pickup_near, dropoff_near, routed=False):
 
 
 def planned_start(order, driver, route):
-    """When the driver's Route would begin with this Order: an existing Route keeps its time; a new one waits for the schedule and shift."""
-    start = route.planned_at if route else max(order.scheduled_at, now())
+    """When the driver's Route would begin with this Order: an existing Route keeps its time (a planned one never earlier than
+    now); a new one waits for the schedule and shift."""
+    start = (max(route.planned_at, now()) if route.status == 'PLANNED' else route.planned_at) if route else max(order.scheduled_at, now())
     shift_start = datetime.fromisoformat(driver.data['shift_start']) if driver.data.get('shift_start') else None
     if (route is None or route.id is None) and shift_start: start = max(start, shift_start)
     return start

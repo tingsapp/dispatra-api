@@ -23,6 +23,16 @@ def due_pickup(order, visits, observed):
         'description': 'Scheduled pickup time reached; pickup is still pending.', 'at': order.scheduled_at}
 
 
+OPEN_STATES = {'NEW': 'unassigned', 'ASSIGNED': 'assigned but not started', 'IN_PROGRESS': 'in progress'}
+
+
+def overdue(order, zone):
+    """An open Order whose company-local pickup day has passed: off today's map, still dispatcher work."""
+    day = order.scheduled_at.astimezone(zone)
+    return {'id': None, 'order_id': str(order.id), 'kind': 'OVERDUE',
+        'description': f'Pickup day {day:%b} {day.day} has passed; the order is still {OPEN_STATES[order.status]}.', 'at': order.scheduled_at}
+
+
 def alert_time(order, flag, observed, visits=None):
     """Use the missed deadline for derived alerts instead of the order creation time."""
     return passed_deadline(order, flag, observed, visits) or getattr(order, 'updated_at', order.created_at)
