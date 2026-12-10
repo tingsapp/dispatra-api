@@ -1,6 +1,7 @@
 """Pure, contextual signals from authoritative milestones and qualified provider estimates."""
 from datetime import timedelta
 from app.dispatch.explanations import no_candidate_summary, exclusion_lines
+from app.operations import same_day
 from .evidence import NEAR_METRES,assignment_deadline,deadline,fact,instant
 from .playbooks import suggestions
 
@@ -26,7 +27,7 @@ def evaluate(order,route,visits,stops,estimate,current,no_candidate=None,near_si
     result=[]
     if order.status in {'COMPLETED','CANCELLED'}:return result
     if order.route_id is None:
-        due=assignment_deadline(s for s in stops.values() if s.order_id==order.id)
+        due=assignment_deadline(order,(s for s in stops.values() if s.order_id==order.id))
         overdue=due is not None and due<=current
         # The Dispatch agent already exposes a recorded NO_DRIVER alert (with
         # every exclusion reason).  A failed candidate search by itself is not
@@ -50,7 +51,8 @@ def evaluate(order,route,visits,stops,estimate,current,no_candidate=None,near_si
         return result
     if not route:return result
     mine=[v for v in visits if stops[v.stop_id].order_id==order.id and v.status!='COMPLETED']
-    if route.status=='PLANNED' and current>route.planned_at and mine:
+    # A Same-Day route start is planned from suggested times, so a passed start is not monitored.
+    if route.status=='PLANNED' and current>route.planned_at and mine and not same_day.flexible(order):
         result.append(signal(f'start:{order.id}:{route.id}:{route.generation}','START_OVERDUE','Route start needs confirmation',
             'Planned start passed; route not started.',
             [fact('Planned route start',route.planned_at.isoformat(),'Published route plan'),fact('Route state','Planned; start not recorded','Route record',current)],
@@ -75,7 +77,7 @@ def evaluate(order,route,visits,stops,estimate,current,no_candidate=None,near_si
         if visit.arrived_at is not None and next_visit and visit.id==next_visit.id:
             planned_minutes=stop.data.get('service_minutes')
             first=next((s for s in order.facts['stops'] if s['kind']=='PICKUP'),None)
-            ready_at=instant(stop.data.get('window_start')) or (order.scheduled_at if first and first['id']==str(stop.id) else visit.arrived_at)
+            ready_at=visit.arrived_at if same_day.flexible(order) else instant(stop.data.get('window_start')) or (order.scheduled_at if first and first['id']==str(stop.id) else visit.arrived_at)
             clock_start=max(visit.arrived_at,ready_at)
             elapsed=max(0,int((current-clock_start).total_seconds()/60))
             # Exceeding the recorded plan triggers clarification, never an invented waiting/loading cause.

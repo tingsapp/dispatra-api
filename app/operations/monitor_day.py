@@ -1,5 +1,6 @@
 """The Monitor's reporting day is the company's local scheduled pickup day."""
 from datetime import datetime, time, timedelta
+from . import same_day
 
 
 def day_bounds(observed, zone):
@@ -10,7 +11,8 @@ def day_bounds(observed, zone):
 
 def due_pickup(order, visits, observed):
     """Scheduled readiness is due work, not evidence of a missed arrival deadline."""
-    if order.status not in ('NEW', 'ASSIGNED') or order.scheduled_at > observed:
+    # A Same-Day pickup time is a suggestion, never due.
+    if order.status not in ('NEW', 'ASSIGNED') or order.scheduled_at > observed or same_day.flexible(order):
         return None
     pickups = [stop for stop in order.facts['stops'] if stop['kind'] == 'PICKUP']
     pending = [stop for stop in pickups if not ((visit := visits.get(str(stop['id']))) and

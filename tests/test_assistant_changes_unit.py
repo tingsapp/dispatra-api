@@ -299,7 +299,7 @@ class PrepareTests(unittest.TestCase):
         with patch.object(records, 'find', side_effect=[[], [alex]]):
             result = changes.prepare(db, ACTOR, plan('ORDER', 'UNASSIGN', 'Alex'))
         change = result['change']
-        self.assertEqual((change.operation, change.target_id, change.body), ('ORDER.UNASSIGN', route.id, {'version': 2, 'generation': 1}))
+        self.assertEqual((change.operation, change.target_id, change.body), ('ORDER.UNASSIGN_ROUTE', route.id, {'version': 2, 'generation': 1}))
         self.assertEqual([line.model_dump() for line in change.lines], [{'field': 'Order ORD-123', 'before': 'Alex Chen', 'after': 'Unassigned'}])
 
     def test_unassign_by_driver_entity_handles_multiple_assigned_orders(self):
@@ -313,7 +313,7 @@ class PrepareTests(unittest.TestCase):
         with patch.object(records, 'find', return_value=[alex]):
             result = changes.prepare(db, ACTOR, plan('DRIVER', 'UNASSIGN', 'Alex'))
         change = result['change']
-        self.assertEqual((change.operation, change.subject, change.target_id), ('ORDER.UNASSIGN', 'Alex Chen’s 2 assigned orders', route.id))
+        self.assertEqual((change.operation, change.subject, change.target_id), ('ORDER.UNASSIGN_ROUTE', 'Alex Chen’s 2 assigned orders', route.id))
         self.assertEqual([line.field for line in change.lines], ['Order ORD-1', 'Order ORD-2'])
 
     def test_completed_or_cancelled_orders_refuse_edit_before_drafting(self):
@@ -398,7 +398,10 @@ class PrepareTests(unittest.TestCase):
         with patch.object(records, 'find', return_value=[assigned]), patch.object(changes, 'record', side_effect=[route, alex]), \
              patch.object(provider, 'generate') as generate:
             result = changes.prepare(db, ACTOR, plan('ORDER', 'UPDATE', 'DTO-7480', 'change status to new'))
-        self.assertEqual(result['change'].operation, 'ORDER.UNASSIGN')
+        change = result['change']
+        # Only this order leaves the route: the card targets the Order at its own version.
+        self.assertEqual((change.operation, change.target_id, change.body), ('ORDER.UNASSIGN', assigned.id, {'version': 2}))
+        self.assertNotIn('Also unassigned', str(change.lines))
         generate.assert_not_called()
 
         with patch.object(records, 'find', return_value=[in_progress]), patch.object(provider, 'generate') as generate:

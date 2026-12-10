@@ -125,6 +125,8 @@ def notes(db, action, entity_id, audience, actor, recipients):
         return to(dispatch(), 'INFO', 'Stop order changed', f'{chosen.name if chosen else "The driver"} is going to {what} next.')
     if action == 'route.order_cancelled':
         return to(driver(), 'WARNING', 'Order cancelled', 'Dispatch cancelled an order on your route. Review your route when safe.')
+    if action == 'route.order_removed':
+        return to(driver(), 'INFO', 'Route updated', 'Dispatch took an order off your planned route. Review your route.')
     if action == 'route.released':
         return to(driver(), 'INFO', 'Assignment changed', 'A planned route was removed.')
     if action == 'order.started' and order:

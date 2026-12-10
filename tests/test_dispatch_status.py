@@ -41,10 +41,11 @@ def test_ready_time_does_not_create_late_start_unassigned_or_arrival_warning():
     assert [s['kind'] for s in evaluate(order,route,visits,stops,None,current)]==['START_OVERDUE']
 
 
-def test_explicit_pickup_deadline_and_delivery_deadline_still_warn():
+def test_a_saved_pickup_end_no_longer_warns_and_delivery_deadline_still_does():
     current,order,stops=scenario()
     stops['p'].data['window_end']=(current-timedelta(minutes=1)).isoformat()
-    assert flags(order,{},current)[0][0]=='LATE_START'
+    # A pickup has a ready time only (migration 0082 clears older saved ends); LATE_START is not raised.
+    assert flags(order,{},current)==[]
     assert evaluate(order,None,[],stops,None,current)[0]['kind']=='UNASSIGNED'
     order.route_id='r';order.status='ASSIGNED'
     route=NS(id='r',generation=1,status='PLANNED',planned_at=current+timedelta(minutes=1))

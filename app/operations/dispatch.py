@@ -7,9 +7,10 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select, delete, or_
 from app.models import User, now
 from app.services import audit
-from .models import Order, Driver, Vehicle, Route, RouteStop, OrderStop, DutySession
+from .models import Order, Driver, Vehicle, Route, RouteStop, OrderStop, DutySession, Issue
 from .common import record, company_lock, version, changed, command, dump, settings
 from .routing import optimize
+from . import same_day
 
 
 def route_map_origin(db, actor, route, vehicle):
@@ -34,11 +35,25 @@ def route_view(db, actor, row):
         result['vehicle']['parking_address'] = ({'latitude': parking['latitude'], 'longitude': parking['longitude']}
             if parking.get('latitude') is not None and parking.get('longitude') is not None else None)
         result['map_origin'] = None
+        result['open_issues'] = open_issues(db, actor, [o.id for o in orders if o.status not in {'COMPLETED', 'CANCELLED'}])
         if row.status in {'PLANNED', 'IN_PROGRESS'}:
             origin, source = route_map_origin(db, actor, row, vehicle)
             if origin and source:
                 result['map_origin'] = {k: origin[k] for k in ('latitude', 'longitude')} | {'source': source}
     return result
+
+
+def open_issues(db, actor, order_ids):
+    """Unresolved reports on these Orders, named by their reasons, oldest first."""
+    if not order_ids: return []
+    from . import stop_reasons
+    from .orders import company_scope
+    with company_scope(db, actor):
+        rows = db.scalars(select(Issue).where(Issue.organization_id == actor.organization_id, Issue.order_id.in_(order_ids),
+            Issue.resolved.is_(False)).order_by(Issue.created_at)).all()
+    policy = stop_reasons.company_policy(db, actor)
+    return [{'order_id': r.order_id, 'stop_id': r.stop_id,
+        'summary': '; '.join(policy.label(c) for c in r.reasons or [stop_reasons.LEGACY_KIND.get(r.kind, 'OTHER')])} for r in rows]
 
 
 BODY_EQUIPMENT = {'refrigeration', 'open deck'}
@@ -102,8 +117,9 @@ def plan_route(db, actor, orders, driver, vehicle, planned_at, road=True, origin
     stops = []
     for order in orders:
         for original in order.facts['stops']:
-            stop = dict(original)
-            if stop['kind'] == 'PICKUP':
+            # A Same-Day stop's suggested times never constrain the route.
+            stop = same_day.untimed(original) if same_day.flexible(order) else dict(original)
+            if stop['kind'] == 'PICKUP' and not same_day.flexible(order):
                 requested = datetime.fromisoformat(stop['window_start']) if stop.get('window_start') else order.scheduled_at
                 stop['window_start'] = max(requested, order.scheduled_at).isoformat()
             stops.append(stop)
@@ -158,7 +174,9 @@ def mergeable_route(db, actor, driver, vehicle, lock=False, allow_live=False):
 
 
 def deadline_problem(order, zone, at):
-    """Why no driver can take this unassigned Order: a stop deadline already passed or set before its pickup, or None."""
+    """Why no driver can take this unassigned Order: a stop deadline already passed or set before its pickup, or None.
+    A Same-Day Order's times are suggestions, so it never has one."""
+    if same_day.flexible(order): return None
     earliest = max(order.scheduled_at, at)
     for stop in (order.facts or {}).get('stops', ()):
         if not stop.get('window_end'): continue
@@ -233,3 +251,29 @@ def release(db, actor, identity, data, key):
         changed(db, actor, route, 'route.released')
         return route_view(db, actor, route)
     return command(db, actor, key, 'release:' + str(identity), data.model_dump(), run)
+
+
+def unassign_order(db, actor, identity, data, key):
+    """Take one Order off its unlocked planned Route. The Route's other Orders stay and are re-planned; a Route left empty is released."""
+    def run():
+        company_lock(db, actor)
+        order = record(db, Order, actor, identity, True); version(order, data.version)
+        if order.status != 'ASSIGNED' or not order.route_id: raise HTTPException(409, 'Only assigned Orders that have not started can be unassigned.')
+        route = record(db, Route, actor, order.route_id, True)
+        if route.status != 'PLANNED' or route.locked: raise HTTPException(409, 'Driver’s route is locked or underway, so this order can’t be unassigned now.')
+        others = list(db.scalars(select(Order).where(Order.organization_id == actor.organization_id, Order.route_id == route.id,
+            Order.id != order.id).with_for_update()))
+        order.route_id, order.status = None, 'NEW'
+        db.flush()
+        if others:
+            driver = record(db, Driver, actor, route.driver_id, True)
+            vehicle = record(db, Vehicle, actor, route.vehicle_id, True)
+            rebuild(db, actor, route, others, driver, vehicle, route.planned_at)
+        else:
+            db.execute(delete(RouteStop).where(RouteStop.organization_id == actor.organization_id, RouteStop.route_id == route.id))
+            route.status, route.locked = 'CANCELLED', False
+        route.generation += 1
+        changed(db, actor, order, 'order.unassigned')
+        changed(db, actor, route, 'route.order_removed' if others else 'route.released')
+        return {'order_id': str(order.id), 'order_version': order.version, 'route': route_view(db, actor, route)}
+    return command(db, actor, key, 'unassign:' + str(identity), data.model_dump(), run)

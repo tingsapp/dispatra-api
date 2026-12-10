@@ -15,7 +15,14 @@ from app.order_watch import scan,commands,traffic,worker
 from app.order_watch.models import Incident,Question,RouteEstimate
 from app.order_watch.evidence import location_usable,separation
 from conftest import login,post,HEADERS,owner_engine
-from test_manual_operations import setup,new_order,assign,check,BASE,booking
+from test_manual_operations import setup as same_day_setup,new_order,assign,check,BASE,booking
+from timed_service import timed_service
+
+
+@pytest.fixture
+def setup(same_day_setup):
+    # Order Watch monitors booked times only off Same-Day, so these Orders book a timed service.
+    same_day_setup['service']=timed_service(same_day_setup);return same_day_setup
 
 ROOT='/api/v1/platform/agents/operational'
 
@@ -50,7 +57,7 @@ def test_reported_issues_immediately_enter_operational_monitor_without_technical
     assert check(post(w['client'],BASE+f'/orders/{order["id"]}/issues',data,key),201)==report
     # The Order's progress feed lists the report: an older kind-only report reads as its reason, with its text as notes.
     feed=check(w['client'].get(BASE+f'/orders/{order["id"]}/progress-updates'))
-    assert [(r['kind'],r['status'],r['reasons'],r['responsibility'],r['notes'],r['photo_ids']) for r in feed]==[('REPORT','OPEN',['Vehicle problem'],'CARRIER',data['description'],[])]
+    assert [(r['kind'],r['status'],r['reasons'],r['responsibility'],r['notes'],r['photo_ids']) for r in feed]==[('REPORT','OPEN',['Vehicle issue'],'CARRIER',data['description'],[])]
     rows=owner_reports(w)
     assert len(rows)==1 and rows[0]['certainty']=='REPORTED' and rows[0]['description']==data['description']
     monitor=check(w['client'].get('/api/v1/platform/agents/monitor'))
@@ -241,6 +248,15 @@ def test_moving_a_deadline_or_planned_start_later_clears_the_overdue_alert(setup
     assert {r['status'] for r in history if r['kind'] in ('START_OVERDUE','ARRIVAL_OVERDUE')}=={'SUPERSEDED'}
 
 
+def test_same_day_times_raise_no_route_start_or_deadline_observation(same_day_setup,monkeypatch):
+    w=same_day_setup;body=booking(w['shipper']['id'],w['service'],w['type_id'])
+    body['scheduled_at']=(now()-timedelta(hours=1)).isoformat()
+    body['stops'][0]['window_end']=(now()-timedelta(minutes=30)).isoformat();body['stops'][1]['window_end']=(now()-timedelta(minutes=1)).isoformat()
+    new_order(w,**body);order=new_order(w,scheduled_at=now().isoformat());assign(w,order)
+    monkeypatch.setattr(scan,'now',lambda:now()+timedelta(minutes=10));review(w)
+    assert not {r['kind'] for r in owner_reports(w)}&{'START_OVERDUE','UNASSIGNED','ARRIVAL_OVERDUE','ARRIVAL_RISK','TRAFFIC_RISK'}
+
+
 def test_early_arrival_waiting_before_booked_service_is_not_an_overrun(setup,monkeypatch):
     w=setup;order=new_order(w,scheduled_at=(now()+timedelta(hours=1)).isoformat());route=assign(w,order)
     route=check(post(w['mobile'],BASE+f'/driver/routes/{route["id"]}/start',dict(version=route['version'],generation=route['generation'])))
@@ -300,7 +316,7 @@ def test_stopless_question_reply_files_photos_at_a_remaining_stop_of_its_order(s
     # Dispatch sees the reply with the report it filed (one entry, with its photos) in the Order's progress feed; drivers cannot list it.
     feed=check(w['client'].get(BASE+f'/orders/{order["id"]}/progress-updates'))
     assert [(r['id'],r['kind'],r['status'],r['reasons'],r['responsibility'],r['notes'],r['photo_ids'],r['stop_kind']) for r in feed]==[
-        (q['id'],'QUESTION','ANSWERED',['Access or parking problem'],'SHIPPER','Gate locked',[photo['id']],route['stops'][0]['stop']['kind'])]
+        (q['id'],'QUESTION','ANSWERED',['Site access or parking issue'],'SHIPPER','Gate locked',[photo['id']],route['stops'][0]['stop']['kind'])]
     assert feed[0]['prompt'] and not feed[0]['prompt'].startswith(order['number'])
     assert w['mobile'].get(BASE+f'/orders/{order["id"]}/progress-updates').status_code==403
 
@@ -330,7 +346,7 @@ def test_company_reason_policy_drives_the_driver_list_report_rules_and_labels(se
     assert choices[1]=={'value':'CUSTOM_DOCK_BUSY','label':'Dock busy','stops':'PICKUP','notes_required':False,'photo_required':False}
     stop=route['stops'][0]['stop_id'];path=BASE+f'/driver/stops/{stop}/issue'
     assert 'no longer offered' in post(w['mobile'],path,dict(reasons=['TRAFFIC'])).text
-    assert 'Describe the issue when choosing Another issue' in post(w['mobile'],path,dict(reasons=['OTHER'])).text
+    assert 'Describe the issue when choosing Other issue' in post(w['mobile'],path,dict(reasons=['OTHER'])).text
     check(post(w['mobile'],path,dict(reasons=['CUSTOM_DOCK_BUSY'],description='Two trucks ahead')),201)
     with Session(owner_engine) as db:
         issue=db.scalar(select(Issue).where(Issue.order_id==UUID(order['id'])))

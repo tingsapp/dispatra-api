@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
+import pytest
 from uuid import uuid4
 from app.operations.pricing import planned_stop_minutes
-from app.operations.schemas import Booking, SettingsData
+from app.operations.schemas import Booking, SettingsData, StopInput
 from app.order_watch.detector import evaluate
 
 AT = datetime(2026, 11, 25, 17, tzinfo=timezone.utc)
@@ -18,13 +19,20 @@ def booking(load_size, pickup_minutes=None):
     return Booking.model_validate({'load_size': load_size, 'service_id': str(uuid4()), 'vehicle_type_id': str(uuid4()), 'scheduled_at': AT.isoformat(), 'stops': stops, 'items': [item]})
 
 
-def test_omitted_stop_times_follow_the_company_time_for_the_load_size_and_stated_times_stay():
+def test_every_stop_takes_the_company_time_for_the_load_size_and_a_sent_time_is_ignored():
     config = SettingsData(stop_minutes_small_parcel=8, stop_minutes_ltl=25, stop_minutes_ftl=50)
     with patch('app.operations.pricing.settings', return_value=(None, config)):
         assert [s.service_minutes for s in planned_stop_minutes(None, None, booking('LTL')).stops] == [25, 25]
-        assert [s.service_minutes for s in planned_stop_minutes(None, None, booking('FTL', 5)).stops] == [5, 50]
+        assert [s.service_minutes for s in planned_stop_minutes(None, None, booking('FTL', 5)).stops] == [50, 50]
         again = planned_stop_minutes(None, None, planned_stop_minutes(None, None, booking('SMALL_PARCEL')))
         assert [s.service_minutes for s in again.stops] == [8, 8]
+
+
+def test_a_pickup_has_a_ready_time_only_so_an_old_latest_time_never_blocks_a_new_date():
+    moved = {'id': str(uuid4()), 'address': ADDRESS, 'window_start': (AT + timedelta(days=15)).isoformat(), 'window_end': (AT + timedelta(hours=2)).isoformat()}
+    assert StopInput.model_validate({**moved, 'kind': 'PICKUP'}).window_end is None
+    with pytest.raises(ValueError, match='Time window end precedes start'):
+        StopInput.model_validate({**moved, 'kind': 'DROPOFF'})
 
 
 def test_default_planned_stop_times():

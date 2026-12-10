@@ -77,7 +77,9 @@ OPERATIONS = {
         'COMPLETE': Operation('Complete', Version, orders.complete_order, destructive=True),
         'COMPLETE_MANY': Operation('Complete', OrderBatchClose, later('app.assistant.changes', 'run_order_batch_complete', 'db', 'actor', 'body', 'key'),
             destructive=True, title='Complete orders', whole=True, past='completed'),
-        'UNASSIGN': Operation('Unassign', RouteCommand, dispatch.release)},
+        'UNASSIGN': Operation('Unassign', Version, dispatch.unassign_order),
+        # A driver's whole planned Route ("unassign Alex's orders"); the target is the Route.
+        'UNASSIGN_ROUTE': Operation('Unassign', RouteCommand, dispatch.release)},
     'SHIPPER': {**_directory(directory.save_shipper, archive.archive_shipper, ShipperData, ShipperUpdate),
         'RESET_PASSWORD': Operation('Reset password for', Version, later('app.assistant.workspace', 'reset_shipper', 'db', 'actor', 'target', 'body', 'key'),
             past='given a new password')},

@@ -24,7 +24,7 @@ class Reply(Input):
         if not self.reasons and self.reason: self.reasons = [self.reason]
         if not self.reasons: raise ValueError('Choose at least one reason.')
         if len(set(self.reasons)) != len(self.reasons) or len(set(self.photo_ids)) != len(self.photo_ids): raise ValueError('Duplicate reason or photo.')
-        if 'NO_PROBLEM' in self.reasons and len(self.reasons) > 1: raise ValueError('Progress is normal cannot be combined with a problem.')
+        if 'NO_PROBLEM' in self.reasons and len(self.reasons) > 1: raise ValueError('On schedule cannot be combined with a problem.')
         return self
 
 

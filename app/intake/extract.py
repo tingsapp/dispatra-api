@@ -19,6 +19,7 @@ weights, dimensions, quantities or times. Keep units as written and report them 
 Resolve relative dates such as "tomorrow at 9" against received_at_company_local, in the company time zone.
 For ordinary local times return ISO 8601 WITHOUT an offset (YYYY-MM-DDTHH:MM:SS); the application attaches the company's actual time-zone offset. Never guess a UTC offset or daylight-saving rule. Include an offset only when the email explicitly supplies a numeric offset or UTC time.
 A pickup "at 2pm" is window_start and scheduled_at at 14:00. "Delivered before 5pm, location closes at 5" is a hard drop-off window_end at 17:00 on the delivery date; do not shift or extend either time.
+A pickup has only a ready time: its window_end is always null. Put a pickup's closing or latest time in that stop's instructions instead (for example "Closes at 11:00").
 A pickup explicitly "from our warehouse" or "from us" uses the Shipper's warehouse: set use_shipper_warehouse true and address null. If no pickup location is given, leave it missing; do not assume the warehouse.
 Choose service and accessorials only from the supplied catalogue codes. Carefully identify EVERY requested additional service, including liftgate, inside delivery, helper, appointment, residential delivery, tailgate, and other catalogue-described requirements. Understand ordinary wording and typos (for example "lifgate" means liftgate and "directly, urgent" can describe Direct). Match the requested meaning to one unambiguous catalogue option; if ambiguous, report a review reason rather than choosing. Do not discard a request merely because it is misspelled.
 Set full_truckload true only when the email asks for a full truckload/FTL, a whole, dedicated or exclusive vehicle, or a service whose catalogue description is an exclusive or non-stop vehicle (for example Direct or Hotshot). Otherwise set it false: the application then books less than truckload or small parcel from the cargo. Never infer a full truckload from weight, pallet count or urgency alone.
@@ -58,7 +59,7 @@ class ExtractedStop(BaseModel):
     phone: str | None
     instructions: str | None
     window_start: str | None = Field(description='ISO 8601 company-local wall time, without offset unless explicitly supplied in email')
-    window_end: str | None = Field(description='ISO 8601 company-local wall time, without offset unless explicitly supplied in email')
+    window_end: str | None = Field(description='Drop-off deadline only, null for a pickup; ISO 8601 company-local wall time, without offset unless explicitly supplied in email')
 
 
 class ExtractedItem(BaseModel):

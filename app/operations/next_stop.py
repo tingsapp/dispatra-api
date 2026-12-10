@@ -14,6 +14,7 @@ from .dispatch import route_view
 from .execution import own_route, route_revision
 from .live_dispatch import confirmed_load, fixes
 from .routing import travel_minutes
+from . import same_day
 
 MOVES_KEPT = 20
 
@@ -43,7 +44,8 @@ def proposal(db, actor, route, visit_id):
         raise HTTPException(404, 'Visit not found.')
     if pending[0].arrived_at: raise HTTPException(409, 'Finish the visit you arrived at first.')
     orders = list(db.scalars(select(Order).where(Order.organization_id == actor.organization_id, Order.route_id == route.id)))
-    stops = {s['id']: s for o in orders for s in o.facts['stops']}
+    # Same-Day stops carry no time window here, so they are never waited for or reported late.
+    stops = {s['id']: same_day.untimed(s) if same_day.flexible(o) else s for o in orders for s in o.facts['stops']}
     items = [i for o in orders for i in o.facts['items']]
     if chosen is pending[0]: raise HTTPException(409, 'This visit is already next.')
     # A destination is never offered before its goods are collected.

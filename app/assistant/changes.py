@@ -332,8 +332,9 @@ def close(db, actor, entity, name, op, row):
         row.id, reference(entity, row))
 
 
-def unassign_driver_row(db, actor, name, op, driver):
+def unassign_driver_row(db, actor, driver):
     """Unassign a driver's planned unlocked route (all assigned orders on it)."""
+    name, op = records.operation('ORDER', 'UNASSIGN_ROUTE')
     refs = reference('DRIVER', driver)
     route = db.scalar(select(Route).where(Route.organization_id == actor.organization_id, Route.driver_id == driver.id,
         Route.status.in_(['PLANNED', 'IN_PROGRESS'])).order_by(Route.updated_at.desc()).limit(1))
@@ -367,7 +368,7 @@ def unassign_request(db, actor, name, op, plan, context=None):
             names = ', '.join(records.label('DRIVER', row) for row in drivers)
             return reply(f'More than one driver matches “{term}”: {names}. Which one do you mean?',
                 [ref for row in drivers for ref in reference('DRIVER', row)])
-        return unassign_driver_row(db, actor, name, op, drivers[0])
+        return unassign_driver_row(db, actor, drivers[0])
     if term:
         found_orders = records.find(db, actor.organization_id, 'ORDER', term)
         if len(found_orders) == 1: return unassign(db, actor, name, op, found_orders[0])
@@ -376,7 +377,7 @@ def unassign_request(db, actor, name, op, plan, context=None):
             return reply(f'More than one order matches “{term}”: {names}. Which one do you mean?',
                 [ref for row in found_orders for ref in reference('ORDER', row)])
         found_drivers = records.find(db, actor.organization_id, 'DRIVER', term)
-        if len(found_drivers) == 1: return unassign_driver_row(db, actor, name, op, found_drivers[0])
+        if len(found_drivers) == 1: return unassign_driver_row(db, actor, found_drivers[0])
         if len(found_drivers) > 1:
             names = ', '.join(records.label('DRIVER', row) for row in found_drivers)
             return reply(f'More than one driver matches “{term}”: {names}. Which one do you mean?',
@@ -385,7 +386,7 @@ def unassign_request(db, actor, name, op, plan, context=None):
     selected_order = _selected_row(db, actor.organization_id, 'ORDER', context)
     if selected_order is not None: return unassign(db, actor, name, op, selected_order)
     selected_driver = _selected_row(db, actor.organization_id, 'DRIVER', context)
-    if selected_driver is not None: return unassign_driver_row(db, actor, name, op, selected_driver)
+    if selected_driver is not None: return unassign_driver_row(db, actor, selected_driver)
     if db is not None:
         assigned = db.scalars(select(Order).where(Order.organization_id == actor.organization_id, Order.status == 'ASSIGNED',
             Order.archived_at.is_(None)).limit(2)).all()
@@ -403,11 +404,9 @@ def unassign(db, actor, name, op, order):
     if route.status != 'PLANNED' or route.locked:
         return reply(f'Order {order.number}’s route is locked or already underway, so it can’t be unassigned now.', refs)
     driver = record(db, Driver, actor, route.driver_id)
-    others = db.scalars(select(Order.number).where(Order.organization_id == actor.organization_id, Order.route_id == route.id,
-        Order.id != order.id)).all()
+    # Only this order leaves the route; the driver keeps any others on it.
     lines = [{'field': f'Order {order.number}', 'before': driver.name, 'after': 'Unassigned'}]
-    if others: lines.append({'field': 'Also unassigned (same route)', 'after': ', '.join(others)})
-    return proposal(name, op, f'order {order.number}', {'version': route.version, 'generation': route.generation}, lines, route.id, refs)
+    return proposal(name, op, f'order {order.number}', {'version': order.version}, lines, order.id, refs)
 
 
 def resolve_issue(db, actor, name, op, plan, context=None):

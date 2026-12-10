@@ -1,5 +1,6 @@
 """Decimal pricing. Every result carries the exact settings used for the quoted price."""
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_HALF_UP, ROUND_CEILING
 from uuid import UUID
 from fastapi import HTTPException
@@ -9,7 +10,7 @@ from .models import Catalog, RateCard
 from .schemas import Booking, RateData, CatalogData, SettingsData, Discount
 from .common import record, settings, operational_shipper
 from .calendar import delivered_off_day
-from . import stop_reasons
+from . import same_day, stop_reasons
 
 ZERO = Decimal('0')
 # Added once per Order when a delivery falls on a weekend or company holiday; never selected by hand.
@@ -46,21 +47,29 @@ def suggested_load_size(booking):
 
 
 def planned_stop_minutes(db, actor, booking):
-    """Stops that state no service minutes take the company's planned stop time for the booking's load size."""
-    if all('service_minutes' in stop.model_fields_set for stop in booking.stops): return booking
+    """Every stop takes the company's planned stop time for the booking's load size; a sent value is ignored (2026-12-10)."""
     _, config = settings(db, actor)
     minutes = {'SMALL_PARCEL': config.stop_minutes_small_parcel, 'LTL': config.stop_minutes_ltl, 'FTL': config.stop_minutes_ftl}[booking.load_size]
-    return booking.model_copy(update={'stops': [stop if 'service_minutes' in stop.model_fields_set else
-        stop.model_copy(update={'service_minutes': minutes}) for stop in booking.stops]})
+    return booking.model_copy(update={'stops': [stop.model_copy(update={'service_minutes': minutes}) for stop in booking.stops]})
 
 
 def service_window(db, actor, booking):
-    """A service with a time window sets each drop-off deadline to its latest linked pickup time (else the scheduled pickup) plus the window."""
+    """A service with a time window sets each drop-off deadline to its latest linked pickup time (else the scheduled pickup) plus the window.
+    Same-Day sets each drop-off to 17:00 company time on that pickup's date, or 23:59 after a later pickup: a fixed suggestion, never a deadline (2026-12-10)."""
     row = db.get(Catalog, booking.service_id) if booking.service_id and booking.load_size != 'FTL' else None
-    hours = row.data.get('window_hours') if row is not None and row.organization_id == actor.organization_id and row.kind == 'SERVICE' else None
-    if not hours: return booking
+    if row is None or row.organization_id != actor.organization_id or row.kind != 'SERVICE': return booking
+    hours, flexible = row.data.get('window_hours'), row.code == same_day.CODE
+    if not hours and not flexible: return booking
     ready = {s.id: s.window_start or booking.scheduled_at for s in booking.stops if s.kind == 'PICKUP'}
-    due = lambda stop: max([ready[i.pickup_id] for i in booking.items if i.delivery_id == stop.id] or [booking.scheduled_at]) + timedelta(hours=hours)
+    latest = lambda stop: max([ready[i.pickup_id] for i in booking.items if i.delivery_id == stop.id] or [booking.scheduled_at])
+    if flexible:
+        zone = ZoneInfo(settings(db, actor)[1].time_zone)
+        def due(stop):
+            local = latest(stop).astimezone(zone)
+            evening = local.replace(hour=17, minute=0, second=0, microsecond=0)
+            return evening if evening > local else local.replace(hour=23, minute=59, second=0, microsecond=0)
+    else:
+        due = lambda stop: latest(stop) + timedelta(hours=hours)
     return booking.model_copy(update={'stops': [stop.model_copy(update={'window_end': due(stop)}) if stop.kind == 'DROPOFF' else stop for stop in booking.stops]})
 
 

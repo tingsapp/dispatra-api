@@ -52,6 +52,7 @@ def test_package_type_is_inferred_from_the_catalogue_and_never_overrides_email_m
     assert item(books(package_type='Parcel',pallets_each=0))['package_type_id']==parcel
     # Choosing Pallet counts one pallet per piece, as the order form does.
     assert item(books(package_type='PALLET',pallets_each=0))['pallets']==1
+    assert item(books(package_type='PALLET',pallets_each=2))['pallets']==1
     assert item(books(package_type='CRATE',pallets_each=0))['package_type_id'] is None
     assert booking.build(books(),{**ctx,'package_types':[]},lambda *_:None)[0]['items'][0]['package_type_id'] is None
     # When the guess fails, the company Default applies; a palletized item still prefers Pallet.

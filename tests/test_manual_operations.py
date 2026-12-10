@@ -341,6 +341,33 @@ def test_multiple_orders_route_and_locked_mutations(setup):
     assert post(w['client'],BASE+f'/routes/{route["id"]}/release',dict(version=route['version'],generation=route['generation'])).status_code==409
 
 
+def test_unassigning_one_order_keeps_the_rest_of_the_route(setup):
+    w=setup;one=new_order(w);two=new_order(w)
+    first=assign(w,one);route=assign(w,two,first)
+    two=check(w['client'].get(BASE+f'/orders/{two["id"]}'))
+    assert post(w['client'],BASE+f'/orders/{two["id"]}/unassign',dict(version=two['version']-1)).status_code==409
+    result=check(post(w['client'],BASE+f'/orders/{two["id"]}/unassign',dict(version=two['version'])))
+    kept=result['route']
+    assert kept['id']==route['id'] and kept['status']=='PLANNED' and kept['generation']==route['generation']+1
+    assert {v['stop_id'] for v in kept['stops']}=={v['stop_id'] for v in first['stops']}
+    assert check(w['client'].get(BASE+f'/orders/{one["id"]}'))['status']=='ASSIGNED'
+    two=check(w['client'].get(BASE+f'/orders/{two["id"]}'))
+    assert two['status']=='NEW' and two['route_id'] is None
+    assert post(w['client'],BASE+f'/orders/{two["id"]}/unassign',dict(version=two['version'])).status_code==409
+    assert 'took an order off your planned route' in str(check(w['mobile'].get(BASE+'/driver/notifications')))
+    # The last Order leaving releases the Route.
+    one=check(w['client'].get(BASE+f'/orders/{one["id"]}'))
+    released=check(post(w['client'],BASE+f'/orders/{one["id"]}/unassign',dict(version=one['version'])))['route']
+    assert released['status']=='CANCELLED' and released['stops']==[]
+    # A started Route keeps its Orders.
+    one=check(w['client'].get(BASE+f'/orders/{one["id"]}'))
+    route=assign(w,one)
+    check(post(w['mobile'],BASE+f'/driver/routes/{route["id"]}/start',dict(version=route['version'],generation=route['generation'])))
+    one=check(w['client'].get(BASE+f'/orders/{one["id"]}'))
+    underway=post(w['client'],BASE+f'/orders/{one["id"]}/unassign',dict(version=one['version']))
+    assert underway.status_code==409 and 'locked or underway' in underway.json()['error']['message']
+
+
 def test_pod_precedence_and_offline_retry(setup):
     w=setup;order=new_order(w);route=assign(w,order)
     route=check(post(w['mobile'],BASE+f'/driver/routes/{route["id"]}/start',dict(version=route['version'],generation=route['generation'])))
@@ -406,6 +433,19 @@ def test_concurrent_assignment_and_native_logout_closes_duty(setup):
     with owner_engine.connect() as db:
         assert db.scalar(text('select count(*) from duty_sessions where ended_at is null'))==0
         assert db.scalar(text('select count(*) from routes'))==1
+
+
+def test_open_issues_never_hold_completion_and_resolve_with_it(setup):
+    w=setup;client=w['client'];mobile=w['mobile']
+    order=new_order(w);route=assign(w,order);stop=order['facts']['stops'][0]['id']
+    check(post(mobile,BASE+f'/driver/stops/{stop}/issue',{'reasons':['DAMAGED_ITEM','TRAFFIC'],'description':''}),201)
+    # The driver sees the open report on the route, named by its reasons, before completing.
+    opened=check(mobile.get(BASE+f'/driver/routes/{route["id"]}'))['open_issues']
+    assert opened==[{'order_id':order['id'],'stop_id':stop,'summary':'Damaged items; Traffic delay'}]
+    assert finish(w,route)['status']=='COMPLETED'
+    assert check(client.get(BASE+f'/orders/{order["id"]}'))['status']=='COMPLETED'
+    issues=[i for i in check(client.get(BASE+'/issues')) if i['order_id']==order['id']]
+    assert len(issues)==1 and issues[0]['resolved'] and issues[0]['resolution']=='Resolved automatically when the order was completed.'
 
 
 def test_web_projections_quotes_and_stop_issue_scope(setup):

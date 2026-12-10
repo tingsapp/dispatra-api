@@ -1,9 +1,11 @@
 """Driver reasons for stop reports and progress replies.
 
-Dispatra's built-in reasons (REASONS) are the fixed base meanings: the Issue kind each files and whether it holds
-Order completion until dispatch resolves it. Those never change per company. Each company's policy (company
-settings `stop_reasons`) can rename, reorder and hide reasons, add custom reasons on top of a built-in base, and set
-per reason who is responsible, how Extra time is charged and what evidence the driver must give.
+Dispatra's built-in reasons (REASONS) are the fixed base meanings: the Issue kind each files and whether it is
+serious (a critical Monitor incident). Those never change per company. No reason holds Order completion: completing
+an Order resolves its open reports. Each company's policy (company settings `stop_reasons`) can rename and delete
+reasons, add custom reasons on top of a built-in base, and set per reason who is responsible and how Extra time is
+charged. Platform reasons (PLATFORM) are nobody's fault at the stop: they are not in company settings, drivers always
+see them and Dispatra applies their fixed Extra time rule.
 """
 from dataclasses import dataclass, replace
 from typing import Annotated, Literal
@@ -13,33 +15,48 @@ Responsibility = Literal['SHIPPER', 'CARRIER', 'UNDECIDED']
 # AUTO charges Extra time, REVIEW holds it for a dispatcher, NEVER does not charge it.
 Charge = Literal['AUTO', 'REVIEW', 'NEVER']
 Stops = Literal['BOTH', 'PICKUP', 'DROPOFF']
-# value, label, responsibility, issue kind, holds completion, offered on stop reports
+# value, label, responsibility, issue kind, serious, offered on stop reports
 REASONS = [
-    ('ITEMS_NOT_READY', 'Goods not ready', 'SHIPPER', 'OTHER', False, True),
-    ('WAITING_FOR_STAFF', 'Waiting for staff', 'SHIPPER', 'OTHER', False, True),
-    ('HANDLING_IN_PROGRESS', 'Loading or unloading', 'SHIPPER', 'OTHER', False, True),
-    ('ACCESS_BLOCKED', 'Access or parking problem', 'SHIPPER', 'OTHER', False, True),
+    ('ITEMS_NOT_READY', 'Shipment not ready', 'SHIPPER', 'OTHER', False, True),
+    ('WAITING_FOR_STAFF', 'Waiting for site staff', 'SHIPPER', 'OTHER', False, True),
+    ('HANDLING_IN_PROGRESS', 'Extended loading or unloading', 'SHIPPER', 'OTHER', False, True),
+    ('ACCESS_BLOCKED', 'Site access or parking issue', 'SHIPPER', 'OTHER', False, True),
     ('RECIPIENT_UNAVAILABLE', 'Recipient unavailable', 'SHIPPER', 'FAILED_DELIVERY', True, True),
-    ('WRONG_ADDRESS', 'Wrong address', 'SHIPPER', 'WRONG_ADDRESS', True, True),
+    ('WRONG_ADDRESS', 'Incorrect address', 'SHIPPER', 'WRONG_ADDRESS', True, True),
     ('MISSING_ITEMS', 'Missing items', 'SHIPPER', 'SHORT_LOAD', True, True),
-    ('DAMAGED_ITEM', 'Item damaged', 'UNDECIDED', 'OTHER', True, True),
-    ('VEHICLE_PROBLEM', 'Vehicle problem', 'CARRIER', 'VEHICLE', True, True),
-    ('WRONG_EQUIPMENT', 'Wrong vehicle or equipment', 'CARRIER', 'OTHER', True, True),
-    ('NEED_HELPER', 'Need handling assistance', 'UNDECIDED', 'OTHER', False, True),
+    ('DAMAGED_ITEM', 'Damaged items', 'UNDECIDED', 'OTHER', True, True),
+    ('VEHICLE_PROBLEM', 'Vehicle issue', 'CARRIER', 'VEHICLE', True, True),
+    ('WRONG_EQUIPMENT', 'Unsuitable vehicle or equipment', 'CARRIER', 'OTHER', True, True),
+    ('NEED_HELPER', 'Handling assistance required', 'UNDECIDED', 'OTHER', False, True),
     ('TRAFFIC', 'Traffic delay', 'UNDECIDED', 'OTHER', False, True),
-    ('UNSAFE', 'Unsafe situation', 'UNDECIDED', 'UNSAFE', True, True),
-    ('OTHER', 'Another issue', 'UNDECIDED', 'OTHER', True, True),
-    ('NO_PROBLEM', 'Progress is normal', 'UNDECIDED', 'OTHER', False, False),
+    ('UNSAFE', 'Safety concern', 'UNDECIDED', 'UNSAFE', True, True),
+    ('OTHER', 'Other issue', 'UNDECIDED', 'OTHER', True, True),
+    ('NO_PROBLEM', 'On schedule', 'UNDECIDED', 'OTHER', False, False),
 ]
 Reason = Literal['ITEMS_NOT_READY', 'WAITING_FOR_STAFF', 'HANDLING_IN_PROGRESS', 'ACCESS_BLOCKED', 'RECIPIENT_UNAVAILABLE', 'WRONG_ADDRESS',
     'MISSING_ITEMS', 'DAMAGED_ITEM', 'VEHICLE_PROBLEM', 'WRONG_EQUIPMENT', 'NEED_HELPER', 'TRAFFIC', 'UNSAFE', 'OTHER', 'NO_PROBLEM']
 BY_VALUE = {row[0]: row for row in REASONS}
+# Default names before 2026-12-09. A saved built-in still using one reads as today's name, unless another reason has taken it.
+FORMER_LABELS = {
+    'ITEMS_NOT_READY': 'Goods not ready',
+    'WAITING_FOR_STAFF': 'Waiting for staff',
+    'HANDLING_IN_PROGRESS': 'Loading or unloading',
+    'ACCESS_BLOCKED': 'Access or parking problem',
+    'WRONG_ADDRESS': 'Wrong address',
+    'DAMAGED_ITEM': 'Item damaged',
+    'VEHICLE_PROBLEM': 'Vehicle problem',
+    'WRONG_EQUIPMENT': 'Wrong vehicle or equipment',
+    'NEED_HELPER': 'Need handling assistance',
+    'UNSAFE': 'Unsafe situation',
+    'OTHER': 'Another issue'}
 # A reason code as stored on reports and replies: a built-in value or a company's CUSTOM_ code.
 ReasonCode = Annotated[str, StringConstraints(pattern=r'^[A-Z][A-Z0-9_]{1,39}$')]
 CUSTOM_PREFIX = 'CUSTOM_'
 # Stop reports filed before reasons existed carry only an Issue kind.
 LEGACY_KIND = {'VEHICLE': 'VEHICLE_PROBLEM', 'FAILED_PICKUP': 'ITEMS_NOT_READY', 'FAILED_DELIVERY': 'RECIPIENT_UNAVAILABLE',
     'WRONG_ADDRESS': 'WRONG_ADDRESS', 'SHORT_LOAD': 'MISSING_ITEMS', 'UNSAFE': 'UNSAFE', 'OTHER': 'OTHER'}
+# Platform reasons and their fixed Extra time rule; None leaves the stop's charge to its other reasons.
+PLATFORM = {'TRAFFIC': None, 'UNSAFE': 'REVIEW', 'OTHER': 'REVIEW'}
 KIND_PRIORITY = ['UNSAFE', 'VEHICLE', 'WRONG_ADDRESS', 'SHORT_LOAD', 'FAILED_PICKUP', 'FAILED_DELIVERY', 'OTHER']
 
 
@@ -52,6 +69,8 @@ class Row:
     charge: str
     stops: str = 'BOTH'
     active: bool = True
+    # A platform reason that does not decide the stop's Extra time (Traffic delay happens on the road).
+    neutral: bool = False
 
     @property
     def notes_required(self): return self.base == 'OTHER'
@@ -65,6 +84,7 @@ ORDER = {value: index for index, (value, *_) in enumerate(REASONS)}
 
 def default_row(value):
     _, label, side, _, _, _ = BY_VALUE[value]
+    if value in PLATFORM: return Row(value, value, label, side, PLATFORM[value] or 'AUTO', neutral=PLATFORM[value] is None)
     return Row(value, value, label, side, 'NEVER' if side == 'CARRIER' else 'AUTO')
 
 
@@ -74,19 +94,29 @@ def place(row):
     return (1, 0, row.label.casefold()) if row.code not in BY_VALUE else (0, ORDER[row.code], '')
 
 
+def current_labels(rows):
+    """Saved policy rows (dicts) with former default names replaced by today's names."""
+    taken = {str(row.get('label', '')).strip().casefold() for row in rows if isinstance(row, dict)}
+    def rename(row):
+        if not isinstance(row, dict) or FORMER_LABELS.get(row.get('code')) != row.get('label'): return row
+        label = BY_VALUE[row['code']][1]
+        return row if label.casefold() in taken else {**row, 'label': label}
+    return [rename(row) for row in rows]
+
+
 class Policy:
-    """A company's reasons. A saved list is complete: a reason left out is deleted (old reports still read by its name).
-    No saved list means Dispatra's built-ins with their defaults."""
+    """A company's reasons plus the platform reasons. A saved list is complete: a reason left out is deleted (old
+    reports still read by its name). No saved list means Dispatra's built-ins with their defaults."""
     def __init__(self, entries=()):
         rows = {}
-        for entry in entries or ():
-            data = entry if isinstance(entry, dict) else entry.model_dump()
+        for data in current_labels([entry if isinstance(entry, dict) else entry.model_dump() for entry in entries or ()]):
             code = data['code']
-            if code == 'NO_PROBLEM' or data.get('active') is False: continue
+            if code == 'NO_PROBLEM' or code in PLATFORM or data.get('active') is False: continue
             base = code if code in BY_VALUE else data.get('base') or 'OTHER'
             rows[code] = replace(default_row(code) if code in BY_VALUE else default_row(base), code=code, base=base,
                 **{k: data[k] for k in ('label', 'responsibility', 'charge', 'stops') if data.get(k) is not None})
-        if not rows: rows = {value: default_row(value) for value, *_ in REASONS if value != 'NO_PROBLEM'}
+        if not rows: rows = {value: default_row(value) for value, *_ in REASONS if value != 'NO_PROBLEM' and value not in PLATFORM}
+        rows |= {value: default_row(value) for value in PLATFORM}
         self.rows = dict(sorted(rows.items(), key=lambda item: place(item[1])))
         self.progress_normal = default_row('NO_PROBLEM')
 
@@ -104,7 +134,8 @@ class Policy:
     def label(self, code): return self.row(code).label
     def base(self, code): return self.row(code).base
     def responsibility(self, code): return self.row(code).responsibility
-    def holds_completion(self, reasons): return any(BY_VALUE[self.base(r)][4] for r in reasons)
+    def company_rows(self): return [r for r in self.rows.values() if r.code not in PLATFORM]
+    def serious(self, reasons): return any(BY_VALUE[self.base(r)][4] for r in reasons)
 
     def issue_kind(self, reasons):
         """The most operationally serious Issue kind among the reasons' bases."""
@@ -121,13 +152,14 @@ class Policy:
         return f'{text}\n\n{notes.strip()}' if notes.strip() else text
 
     def stop_responsibility(self, reasons):
-        """CARRIER when any reason is the carrier's, SHIPPER when every reason is the shipper's, else UNDECIDED."""
-        sides = {self.responsibility(r) for r in reasons}
+        """CARRIER when any reason is the carrier's, SHIPPER when every reason is the shipper's, else UNDECIDED.
+        Neutral platform reasons are left out."""
+        sides = {self.responsibility(r) for r in reasons if not self.row(r).neutral} or {'UNDECIDED'}
         return 'CARRIER' if 'CARRIER' in sides else 'SHIPPER' if sides == {'SHIPPER'} else 'UNDECIDED'
 
     def charge(self, reasons):
-        """NEVER when any reason is never charged, REVIEW when any needs review, else AUTO."""
-        modes = {self.row(r).charge for r in reasons}
+        """NEVER when any reason is never charged, REVIEW when any needs review, else AUTO. Neutral platform reasons are left out."""
+        modes = {self.row(r).charge for r in reasons if not self.row(r).neutral}
         return 'NEVER' if 'NEVER' in modes else 'REVIEW' if 'REVIEW' in modes else 'AUTO'
 
     def check(self, reasons, notes, photos, report=True):
@@ -158,7 +190,7 @@ def policy_for(db, organization_id):
 def choices(report=True): return [{'value': c['value'], 'label': c['label']} for c in DEFAULT.choices(report)]
 def label(reason): return DEFAULT.label(reason)
 def responsibility(reason): return DEFAULT.responsibility(reason)
-def holds_completion(reasons): return DEFAULT.holds_completion(reasons)
+def serious(reasons): return DEFAULT.serious(reasons)
 def issue_kind(reasons): return DEFAULT.issue_kind(reasons)
 def primary(reasons): return DEFAULT.primary(reasons)
 def describe(reasons, notes): return DEFAULT.describe(reasons, notes)

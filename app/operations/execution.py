@@ -8,10 +8,10 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from app.models import now
 from app.services import audit
-from .models import Driver, Route, RouteStop, Order, OrderStop, DutySession, Location, Evidence, Issue
+from .models import Driver, Route, RouteStop, Order, OrderStop, DutySession, Location, Evidence
 from .common import record, version, changed, command, company_lock, dump
 from .dispatch import route_view
-from .pricing import apply_extra_time
+from . import issues
 
 
 def own_route(db, actor, identity, lock=False):
@@ -161,8 +161,8 @@ def validate_pod(db, actor, stop, route, data):
         raise HTTPException(422, 'Evidence must belong to this delivery and assignment.')
     kinds = {e.kind for e in evidence}
     if data.unattended:
-        if not stop.data['unattended_allowed'] or not data.safe_placement or 'PHOTO' not in kinds:
-            raise HTTPException(409, 'Unattended delivery requires permission, safe placement and a photo.')
+        if not data.safe_placement or 'PHOTO' not in kinds:
+            raise HTTPException(409, 'Unattended delivery requires safe placement and a photo.')
     elif not data.recipient_name or 'SIGNATURE' not in kinds:
         raise HTTPException(409, 'Recipient name and signature are required.')
     if stop.data['photo_required'] and 'PHOTO' not in kinds: raise HTTPException(409, 'A delivery photo is required.')
@@ -194,12 +194,7 @@ def complete_stop(db, actor, identity, visit_id, data, key):
         unfinished = db.scalar(select(RouteStop.id).join(OrderStop, OrderStop.id == RouteStop.stop_id).where(
             RouteStop.organization_id == actor.organization_id, RouteStop.route_id == identity,
             OrderStop.order_id == order.id, RouteStop.status != 'COMPLETED'))
-        if not unfinished:
-            unresolved = db.scalar(select(Issue.id).where(Issue.organization_id == actor.organization_id, Issue.order_id == order.id, Issue.resolved.is_(False), Issue.holds_completion.is_(True)))
-            if not unresolved:
-                apply_extra_time(db, actor, order)
-                order.status, order.completed_at = 'COMPLETED', data.captured_at
-                changed(db, actor, order, 'order.completed')
+        if not unfinished: issues.complete(db, actor, order, data.captured_at)
         changed(db, actor, route, 'route.progress')
         return route_view(db, actor, route)
     return command(db, actor, key, 'stop:' + str(visit_id), data.model_dump(mode='json'), run)
@@ -212,7 +207,7 @@ def finish_route(db, actor, identity, data, key):
         if route.status != 'IN_PROGRESS': raise HTTPException(409, 'Route is not executing.')
         remaining = db.scalar(select(Order.id).where(Order.organization_id == actor.organization_id,
             Order.route_id == route.id, Order.status.not_in(['COMPLETED'])))
-        if remaining: raise HTTPException(409, 'All Orders must have verified completion and resolved issues.')
+        if remaining: raise HTTPException(409, 'Complete every Order on this route first.')
         route.status, route.completed_at = 'COMPLETED', now()
         changed(db, actor, route, 'route.completed')
         return route_view(db, actor, route)

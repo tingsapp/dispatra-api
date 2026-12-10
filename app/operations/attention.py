@@ -1,5 +1,6 @@
 """Derived operational attention; lifecycle and stored history remain unchanged."""
 from datetime import datetime
+from . import same_day
 
 CLOSED = {'COMPLETED', 'CANCELLED'}
 
@@ -10,14 +11,10 @@ def flags(order, visits: dict[str, object], observed_at: datetime) -> list[tuple
     result = []
     if order.pricing.get('status') != 'PRICED':
         result.append(('PRICING', order.pricing.get('review_reason') or 'Pricing needs review.'))
-    if order.status in {'NEW', 'ASSIGNED'}:
-        for stop in order.facts['stops']:
-            visit = visits.get(stop['id'])
-            if (stop['kind'] == 'PICKUP' and stop.get('window_end')
-                and datetime.fromisoformat(stop['window_end']) < observed_at
-                and not (visit and (visit.arrived_at is not None or visit.status == 'COMPLETED'))):
-                result.append(('LATE_START', 'Pickup deadline passed; no arrival.'))
-                break
+    # Same-Day times are suggestions: never a late pickup or delivery at risk.
+    if same_day.flexible(order):
+        return result
+    # A pickup has no deadline, only a ready time (a reached one is DUE), so LATE_START is no longer raised.
     for stop in order.facts['stops']:
         if stop['kind'] != 'DROPOFF' or not stop.get('window_end'):
             continue

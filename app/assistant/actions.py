@@ -9,7 +9,7 @@ from app.services import audit
 from app.operations import dispatch
 from app.operations.common import command, record
 from app.operations.models import Order, Driver, Vehicle, Route
-from app.operations.schemas import RouteCommand
+from app.operations.schemas import Version
 from . import records
 from .schemas import AssistantAction, AssistantReference
 from .search import pattern, company_zone, stop_window_problem
@@ -68,13 +68,9 @@ def driver_on(db, org, order):
 
 
 def movable(db, org, order, route):
-    """Why an assigned order cannot move to another driver, or None. Moving releases its Route, so it must hold only this order."""
+    """Why an assigned order cannot move to another driver, or None. Moving takes only this order off its planned Route."""
     if route is None or route.status != 'PLANNED' or route.locked:
         return 'Its route is locked or already underway, so the driver can’t be changed now.'
-    others = db.scalars(select(Order.number).where(Order.organization_id == org, Order.route_id == route.id, Order.id != order.id)).all()
-    if others:
-        return (f'It shares a route with {", ".join(others[:3])}{" and more" if len(others) > 3 else ""}. '
-            'Change it from the order details so those orders are handled too.')
     return None
 
 
@@ -185,7 +181,7 @@ def prepare(db, actor, plan, context=None):
 
 
 def confirm(db, actor, data, key):
-    """Run a confirmed chat assignment through the shared release/assign commands; every hard rule is checked again."""
+    """Run a confirmed chat assignment through the shared unassign/assign commands; every hard rule is checked again."""
     from app.dispatch.service import assignment
     from app.dispatch.candidates import planned_start
 
@@ -201,7 +197,7 @@ def confirm(db, actor, data, key):
             if current and current.id == driver.id: raise HTTPException(409, f'Order {order.number} is already assigned to {driver.name}.')
             reason = movable(db, actor.organization_id, order, route)
             if reason: raise HTTPException(409, reason)
-            dispatch.release(db, actor, route.id, RouteCommand(version=route.version, generation=route.generation), f'chat-release-{route.id.hex}-{route.version}')
+            dispatch.unassign_order(db, actor, order.id, Version(version=order.version), f'chat-unassign-{order.id.hex}-{order.version}')
         elif order.status != 'NEW':
             raise HTTPException(409, f'Order {order.number} can’t be assigned in its current state.')
         vehicle = record(db, Vehicle, actor, driver.vehicle_id)

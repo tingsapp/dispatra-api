@@ -7,6 +7,7 @@ from app.dispatch.models import DispatchDecision
 from .models import Incident,Question,RouteEstimate
 from .commands import OPEN,apply,ask,close,reported,follow_up_ready_time
 from .detector import evaluate
+from app.operations import same_day
 from .evidence import assignment_deadline,deadline,instant,near_since
 
 
@@ -67,7 +68,7 @@ def reconcile(db,actor,seen):
         # and their evidence; closing uses the normal audited lifecycle and closes questions.
         if row.certainty!='REPORTED':
             if row.kind=='UNASSIGNED':
-                due=assignment_deadline(db.scalars(select(OrderStop).where(
+                due=assignment_deadline(order,db.scalars(select(OrderStop).where(
                     OrderStop.organization_id==actor.organization_id,OrderStop.order_id==order.id)))
                 if due is None or due>now():
                     close(db,actor,row,'No overdue booked arrival deadline supports this observation; ready time is not a deadline.',superseded=True);continue
@@ -75,6 +76,8 @@ def reconcile(db,actor,seen):
                 booked_stop=db.get(OrderStop,row.stop_id)
                 if booked_stop and deadline(order,booked_stop) is None:
                     close(db,actor,row,'No booked arrival deadline supports this observation; ready time is not a deadline.',superseded=True);continue
+            if row.kind=='START_OVERDUE' and same_day.flexible(order):
+                close(db,actor,row,'Same-Day times are suggestions; the route start is not monitored.',superseded=True);continue
         if row.kind=='UNASSIGNED':
             if order.route_id:close(db,actor,row,'A valid route assignment is recorded.');continue
             if row.fingerprint!=f'unassigned:{order.id}:{order.version}':

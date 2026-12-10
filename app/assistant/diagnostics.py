@@ -18,6 +18,7 @@ from app.dispatch.models import DispatchDecision
 from app.dispatch.service import RETRY as DISPATCH_RETRY, resource_changed
 from app.events.models import Event
 from app.models import Organization
+from app.operations import same_day
 from app.operations.calendar import DAY_NAMES, closed_reason, day_bounds
 from app.operations.models import Driver, DutySession, Evidence, Issue, Location, Order, OrderStop, Route, RouteStop, Settings, Vehicle
 from app.operations.schemas import SettingsData
@@ -502,7 +503,7 @@ def _order_stops_and_pod(db, org, order, zone: ZoneInfo) -> list[dict]:
                     'unattended': bool(mv.get('unattended')),
                     'evidence': sorted(evidence_by_stop.get(sid, set())),
                 }
-                if s.get('window_end') and visit.completed_at:
+                if s.get('window_end') and visit.completed_at and not same_day.flexible(order):
                     try: entry['on_time'] = visit.completed_at <= datetime.fromisoformat(s['window_end'])
                     except ValueError: pass
         out.append(entry)

@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from app.models import now
 from app.operations.common import settings
+from app.operations import same_day
 from app.operations.dispatch import mergeable_route, plan_route, deadline_problem
 from app.operations.live_dispatch import fixes
 from app.operations.models import Driver, Order, Vehicle, DutySession
@@ -101,7 +102,8 @@ def evaluate(db, actor, order, allocations=None, *, road=True, include_expected=
                 plan = plan_route(db, actor, on_route+[order], driver, vehicle, start, road=road, origin=origin, allow_off_duty=expected)
             mine = {s['id']:s for s in order.facts['stops']}
             visits = [v for v in plan['stops'] if v['stop_id'] in mine]
-            slack = [(datetime.fromisoformat(mine[v['stop_id']]['window_end'])-datetime.fromisoformat(v['planned_at'])).total_seconds()/60
+            # A Same-Day delivery time is a suggestion, so it has no slack to rank by.
+            slack = [] if same_day.flexible(order) else [(datetime.fromisoformat(mine[v['stop_id']]['window_end'])-datetime.fromisoformat(v['planned_at'])).total_seconds()/60
                 for v in visits if mine[v['stop_id']]['kind']=='DROPOFF' and mine[v['stop_id']].get('window_end')]
             extra = max(0, plan['travel_minutes']-(baseline['travel_minutes'] if baseline else 0))
             extra_wait = max(0.0, wait_minutes(plan, on_route+[order])-(wait_minutes(baseline, on_route) if baseline else 0.0))

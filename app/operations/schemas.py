@@ -36,7 +36,7 @@ def validate_logo(value: str) -> str:
     raise ValueError('Use a PNG/JPEG logo up to 200 KB or an HTTP(S) image URL')
 
 
-from .stop_reasons import Reason, ReasonCode, Responsibility, Charge, Stops, BY_VALUE, CUSTOM_PREFIX
+from .stop_reasons import Reason, ReasonCode, Responsibility, Charge, Stops, BY_VALUE, CUSTOM_PREFIX, PLATFORM, current_labels
 
 class Address(Input):
     text: Annotated[str, Field(min_length=5, max_length=500)]
@@ -105,7 +105,7 @@ class ReasonPolicy(Input):
     @model_validator(mode='after')
     def known_base(self):
         self.label = self.label.strip()
-        if self.code == 'NO_PROBLEM': raise ValueError('Progress is normal is not a stop reason')
+        if self.code == 'NO_PROBLEM': raise ValueError('On schedule is not a stop reason')
         if self.code in BY_VALUE: self.base = None
         elif not self.code.startswith(CUSTOM_PREFIX): raise ValueError('Custom reason codes start with CUSTOM_')
         elif self.base is None or self.base == 'NO_PROBLEM': raise ValueError('Choose what a custom reason means')
@@ -113,9 +113,9 @@ class ReasonPolicy(Input):
 
 
 def default_reason_policies():
-    """Dispatra's built-in reasons with their defaults, so every company sees and edits a complete list."""
+    """Dispatra's built-in company reasons with their defaults, so every company sees and edits a complete list."""
     from .stop_reasons import DEFAULT
-    return [ReasonPolicy(code=r.code, label=r.label, stops=r.stops, responsibility=r.responsibility, charge=r.charge) for r in DEFAULT.rows.values()]
+    return [ReasonPolicy(code=r.code, label=r.label, stops=r.stops, responsibility=r.responsibility, charge=r.charge) for r in DEFAULT.company_rows()]
 
 
 class SettingsData(Input):
@@ -169,6 +169,12 @@ class SettingsData(Input):
         # Zone Rate Cards supply dispatch zones, so saved or legacy-client lists are dropped.
         if not isinstance(data, dict): return data
         data = {k: v for k, v in data.items() if k not in ('extra_time_review_above', 'dispatch_zones')}
+        # Traffic delay, Safety concern and Other issue became platform reasons (2026-12-09): saved rows are dropped.
+        if isinstance(data.get('stop_reasons'), list): data['stop_reasons'] = current_labels(data['stop_reasons'])
+        if isinstance(data.get('stop_reasons'), list) and any(isinstance(row, dict) and row.get('code') in PLATFORM for row in data['stop_reasons']):
+            keep = [row for row in data['stop_reasons'] if not (isinstance(row, dict) and row.get('code') in PLATFORM)]
+            if keep: data['stop_reasons'] = keep
+            else: data.pop('stop_reasons')
         rows = data.get('stop_reasons')
         if isinstance(rows, list) and any(isinstance(row, dict) and 'active' in row for row in rows):
             keep = [{k: v for k, v in row.items() if k not in ('active', 'notes_required', 'photo_required')}
@@ -223,6 +229,13 @@ class DirectoryPasswordChanged(BaseModel):
 
 class SettingsUpdate(Version):
     data: SettingsData
+
+    @model_validator(mode='after')
+    def platform_names_taken(self):
+        # Checked on save only, so a saved list never stops pricing from reading settings.
+        if {r.label.casefold() for r in self.data.stop_reasons} & {BY_VALUE[code][1].casefold() for code in PLATFORM}:
+            raise ValueError('Drivers already have this reason; choose another name')
+        return self
 
 
 class TruckRoutingProfile(Input):
@@ -478,16 +491,20 @@ class StopInput(Input):
     contact_name: str = Field(default='', max_length=160)
     phone: str = Field(default='', max_length=50)
     instructions: Text = ''
-    window_start: AwareDatetime | None = None
-    window_end: AwareDatetime | None = None
-    service_minutes: int = Field(default=10, ge=0, le=480, description='Planned minutes at the stop. Omit to use the company planned stop time for the load size.')
-    unattended_allowed: bool = False
+    window_start: AwareDatetime | None = Field(default=None, description='A pickup\'s ready time; a drop-off\'s earliest delivery time.')
+    window_end: AwareDatetime | None = Field(default=None, description='A drop-off\'s delivery deadline. A pickup has only a ready time: a sent value is ignored. A windowed service sets it from the pickup; Same-Day sets it to 17:00 company time on the pickup date (23:59 after a later pickup), a suggestion only.')
+    service_minutes: int = Field(default=10, ge=0, le=480, description='Read-only: the company planned stop time for the load size; a sent value is ignored.')
+    unattended_allowed: bool = Field(default=False, description='Read-only: every drop-off may be left unattended with safe placement and a photo, a pickup never; a sent value is ignored.')
     photo_required: bool = False
     liftgate: bool = Field(default=False, description='A power liftgate is needed at this stop; a pickup adds the active LIFTGATE and a drop-off the LIFTGATE_DROPOFF Accessorial, each once per Order with its vehicle equipment.')
     @model_validator(mode='after')
     def window(self):
+        # A pickup has a ready time only; a latest pickup time would be a deadline no form shows (2026-12-10).
+        if self.kind == 'PICKUP': self.window_end = None
         if self.window_start and self.window_end and self.window_end < self.window_start:
             raise ValueError('Time window end precedes start')
+        # Saved orders booked before this rule read the same way.
+        self.unattended_allowed = self.kind == 'DROPOFF'
         return self
 
 
@@ -881,8 +898,17 @@ class RouteView(RecordView):
     vehicle: dict | None = None
 
 
+class OpenIssueView(BaseModel):
+    """An unresolved report on one of the route's Orders, by reason names only (no notes or dispatcher text)."""
+    order_id: UUID
+    stop_id: UUID | None
+    summary: str
+
+
 class DriverRouteView(RouteView):
     map_origin: DriverMapOrigin | None = None
+    # Shown before the driver completes an Order's last stop; completing it resolves them.
+    open_issues: list[OpenIssueView] = Field(default_factory=list)
 
 
 class AssignmentView(BaseModel):
@@ -905,7 +931,6 @@ class IssueView(RecordView):
     resolution: str
     reasons: list[str] = Field(default_factory=list)
     photo_ids: list[UUID] = Field(default_factory=list)
-    holds_completion: bool = True
 
 
 class ReasonChoice(BaseModel):
@@ -978,6 +1003,11 @@ class DriverOrderStop(BaseModel):
     photo_required: bool
     liftgate: bool = False
 
+    @model_validator(mode='after')
+    def every_dropoff_unattended(self):
+        self.unattended_allowed = self.kind == 'DROPOFF'
+        return self
+
 
 class DriverShipperContact(BaseModel):
     name: str
@@ -996,6 +1026,8 @@ class DriverOrderView(BaseModel):
     route_id: UUID
     route_status: str
     service_name: str
+    # Same-Day: booked times are suggestions, so the app never shows the Order's stops late.
+    same_day: bool = False
     load_size: LoadSize | None = None
     shipper: DriverShipperContact
     stops: list[DriverOrderStop]
@@ -1057,8 +1089,8 @@ class MonitorRoute(BaseModel):
 
 
 class OrderAttentionReason(BaseModel):
-    # PRICING, LATE_START (pickup window passed), AT_RISK (delivery deadline missed), DUE (scheduled pickup reached),
-    # NO_DRIVER, OPERATIONAL or ISSUE (an unresolved driver report).
+    # PRICING, LATE_START (older Orders only: pickups no longer have a deadline), AT_RISK (delivery deadline missed), DUE (scheduled pickup reached),
+    # NO_DRIVER, OPERATIONAL or ISSUE (an unresolved driver report). A Same-Day Order never gets LATE_START, AT_RISK or DUE.
     kind: str
     description: str
     # LATE_START/AT_RISK only: the pickup window or delivery deadline that already passed. Null for an AT_RISK whose

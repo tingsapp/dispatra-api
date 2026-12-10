@@ -7,6 +7,7 @@ from sqlalchemy import select
 from app.models import now
 from .models import DutySession, Location, RouteStop, Issue
 from .routing import optimize
+from . import same_day
 
 GPS_AGE = timedelta(minutes=2)
 GPS_ACCURACY_M = 75
@@ -72,8 +73,9 @@ def plan(db, actor, route, orders, driver, vehicle, *, road=True):
     for order in orders:
         for original in order.facts['stops']:
             if original['id'] in done: continue
-            stop = dict(original)
-            if stop['kind'] == 'PICKUP':
+            # A Same-Day stop's suggested times never constrain the route.
+            stop = same_day.untimed(original) if same_day.flexible(order) else dict(original)
+            if stop['kind'] == 'PICKUP' and not same_day.flexible(order):
                 requested = datetime.fromisoformat(stop['window_start']) if stop.get('window_start') else order.scheduled_at
                 stop['window_start'] = max(requested, order.scheduled_at).isoformat()
             stops.append(stop)

@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 from test_manual_operations import setup, new_order, assign, check, post, BASE
+from timed_service import timed_service
 
 
 def stamp():
@@ -70,8 +71,9 @@ def test_a_missed_window_needs_the_drivers_confirmation(setup):
     from test_manual_operations import booking
     w = setup; mobile = w['mobile']
     soon, later = datetime.now(timezone.utc) + timedelta(hours=1), datetime.now(timezone.utc) + timedelta(hours=3)
-    urgent = booking(w['shipper']['id'], w['service'], w['type_id']); urgent['stops'][1]['window_end'] = soon.isoformat()
-    waiting = booking(w['shipper']['id'], w['service'], w['type_id']); waiting['stops'][0]['window_start'] = later.isoformat()
+    # Off Same-Day, booked times are deadlines; a Same-Day stop is never reported late.
+    urgent = booking(w['shipper']['id'], timed_service(w), w['type_id']); urgent['stops'][1]['window_end'] = soon.isoformat()
+    waiting = booking(w['shipper']['id'], timed_service(w), w['type_id']); waiting['stops'][0]['window_start'] = later.isoformat()
     route = None
     for body in (urgent, waiting):
         order = check(post(w['client'], BASE + '/orders', body), 201)

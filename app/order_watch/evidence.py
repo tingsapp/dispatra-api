@@ -1,6 +1,7 @@
 """Facts and qualified calculations. Never infer waiting cause, arrival, or road ETA from proximity."""
 import math
 from datetime import datetime, timedelta
+from app.operations import same_day
 
 
 def instant(value):
@@ -56,10 +57,11 @@ def near_since(samples, address, duty, current):
 
 
 def deadline(order, stop):
-    # Ready/scheduled times are earliest service times, never arrival deadlines.
-    return instant(stop.data.get('window_end'))
+    # Ready/scheduled times are earliest service times, never arrival deadlines; Same-Day times are only suggestions.
+    return None if same_day.flexible(order) else instant(stop.data.get('window_end'))
 
 
-def assignment_deadline(stops):
-    """Any explicit booked deadline can make an unassigned order overdue."""
+def assignment_deadline(order, stops):
+    """Any explicit booked deadline can make an unassigned order overdue; a Same-Day Order has none."""
+    if same_day.flexible(order): return None
     return min((due for stop in stops if (due := instant(stop.data.get('window_end')))), default=None)

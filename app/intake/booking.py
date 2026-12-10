@@ -169,7 +169,8 @@ def build(extraction, context, verify):
         pallet_type = any(o['id'] == type_id and o['code'].upper() == 'PALLET' for o in context.get('package_types', []))
         items.append({'id': str(uuid4()), 'pickup_id': pickup_id, 'delivery_id': delivery_id, 'quantity': item.quantity,
             'weight_kg': weight, 'length_cm': sizes[0], 'width_cm': sizes[1], 'height_cm': sizes[2],
-            'pallets': max(1 if pallet_type else 0, item.pallets_each or 0), 'package_type_id': type_id, 'fragile': item.fragile, 'dangerous_goods': item.dangerous_goods,
+            # Qty is the pallet count (2026-12-10): a palletized piece is one pallet, as the order form books it.
+            'pallets': 1 if pallet_type or (item.pallets_each or 0) > 0 else 0, 'package_type_id': type_id, 'fragile': item.fragile, 'dangerous_goods': item.dangerous_goods,
             'description': (item.description or '')[:2000]})
     if not items: missing.append('Items: quantity, weight and dimensions')
     linked = {i['pickup_id'] for i in items} | {i['delivery_id'] for i in items}

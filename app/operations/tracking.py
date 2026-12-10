@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.models import now
 from .models import Catalog, Driver, DutySession, Issue, Location, Order, Route, RouteStop, Vehicle
 from .orders import company_scope, visible_order
+from . import same_day
 
 STALE_AFTER = timedelta(minutes=10)
 STOP_LABELS = {'PICKUP': ('Driver arrived at pickup', 'Picked up'), 'DROPOFF': ('Driver arrived at delivery', 'Delivered')}
@@ -67,7 +68,9 @@ def order_tracking(db, actor, identity):
             'arrived_at': visit.arrived_at if visit else None, 'completed_at': visit.completed_at if visit else None,
             'status': visit.status if visit else ('CANCELLED' if order.status == 'CANCELLED' else 'PENDING')})
     target = next((row for row in stop_rows if my_next is not None and row['id'] == str(my_next.stop_id)), None)
-    late = bool(target and target['eta'] and target['window_end'] and target['eta'] > datetime.fromisoformat(str(target['window_end']).replace('Z', '+00:00')))
+    # A Same-Day Order's times are suggestions: it is never shown late or behind schedule.
+    flexible = same_day.flexible(order)
+    late = not flexible and bool(target and target['eta'] and target['window_end'] and target['eta'] > datetime.fromisoformat(str(target['window_end']).replace('Z', '+00:00')))
     stops_before = sum(1 for v in visits if my_next is not None and v.position < my_next.position and v.status != 'COMPLETED') if route and route.status == 'IN_PROGRESS' and my_next is not None else None
     leg_is_mine = next_visit is not None and my_next is not None and next_visit.id == my_next.id
     live = route is not None and route.status == 'IN_PROGRESS' and my_next is not None and (actor.role == 'DISPATCHER' or not shared or leg_is_mine)
@@ -89,6 +92,6 @@ def order_tracking(db, actor, identity):
     return {'order_id': order.id, 'status': order.status, 'stage': _stage(order, route, mine, next_visit), 'dedicated': route is not None and not shared,
         'driver': driver,
         'stops': stop_rows, 'stops_before_next': stops_before, 'eta': target['eta'] if target else None,
-        'delay_minutes': int(lateness.total_seconds() // 60), 'late': late, 'live': live,
+        'delay_minutes': 0 if flexible else int(lateness.total_seconds() // 60), 'late': late, 'live': live,
         'location': {'latitude': location.data['latitude'], 'longitude': location.data['longitude'], 'accuracy_m': location.data.get('accuracy_m'), 'captured_at': location.captured_at} if live and fresh else None,
         'location_stale': live and not fresh, 'events': events, 'open_issue': any(not issue.resolved for issue in issues), 'updated_at': current}

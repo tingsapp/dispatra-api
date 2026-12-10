@@ -122,7 +122,7 @@ def question_view(db,row,actor=None):
     else:stop_id,incident_kind=db.execute(stop).one()
     from app.operations.models import OrderStop
     kind=db.scalar(select(OrderStop.kind).where(OrderStop.organization_id==row.organization_id,OrderStop.id==stop_id)) if stop_id else None
-    # The company's reasons for this question's stop kind, plus Progress is normal.
+    # The company's reasons for this question's stop kind, plus On schedule.
     choices=stop_reasons.policy_for(db,row.organization_id).choices(report=False,stop_kind=kind)
     return jsonable_encoder(dict(id=row.id,version=row.version,order_id=row.order_id,order_number=order.number if order else '',prompt=row.prompt,
         stop_id=stop_id,kind=incident_kind,choices=choices,status=row.status,reason=row.reason,reasons=row.reasons or ([row.reason] if row.reason else []),
@@ -197,7 +197,7 @@ def reply(db, actor, identity, data, key):
             if policy.base(reason) in {'UNSAFE','DAMAGED_ITEM','VEHICLE_PROBLEM'}:row.severity='CRITICAL'
             if reason=='NO_PROBLEM':row.suggestions=['Verify that the current milestone is recorded and continue monitoring the booked commitments.']
             # A reason that holds completion, or photos to keep, files the same stop report as the Report screen.
-            if reason!='NO_PROBLEM' and (policy.holds_completion(reasons) or data.photo_ids):
+            if reason!='NO_PROBLEM' and (policy.serious(reasons) or data.photo_ids):
                 from app.operations.issues import report
                 from app.operations.schemas import IssueInput
                 report(db,actor,q.order_id,IssueInput(stop_id=report_stop(db,actor,q,row,data),reasons=reasons,description=q.details,photo_ids=data.photo_ids),

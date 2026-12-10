@@ -139,6 +139,12 @@ def assign(slug: str, identity: UUID, data: Assignment, db: DB, idempotency_key:
     return dispatch.assign(db,user,identity,data,idempotency_key)
 
 
+@router.post('/orders/{identity}/unassign', response_model=AssignmentView)
+def unassign(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Take one Order off its planned Route; the driver keeps the Route's other Orders."""
+    return dispatch.unassign_order(db,user,identity,data,idempotency_key)
+
+
 @router.get('/routes', response_model=list[RouteView])
 def routes(slug: str, db: DB, after: UUID | None = None, limit: int = Query(50,ge=1,le=100), user: User = Depends(auth.dispatcher)):
     query = select(Route).where(Route.organization_id == user.organization_id).order_by(Route.id).limit(limit)
@@ -169,9 +175,12 @@ def report_issue(slug: str, identity: UUID, data: IssueInput, db: DB, idempotenc
 
 
 @router.get('/issues', response_model=list[IssueView])
-def list_issues(slug: str, db: DB, after: UUID | None = None, limit: int = Query(50,ge=1,le=100), user: User = Depends(auth.dispatcher)):
+def list_issues(slug: str, db: DB, after: UUID | None = None, limit: int = Query(50,ge=1,le=100), order_id: UUID | None = None,
+        resolved: bool | None = None, user: User = Depends(auth.dispatcher)):
     query = select(Issue).where(Issue.organization_id == user.organization_id).order_by(Issue.id).limit(limit)
     if after: query = query.where(Issue.id > after)
+    if order_id: query = query.where(Issue.order_id == order_id)
+    if resolved is not None: query = query.where(Issue.resolved.is_(resolved))
     return db.scalars(query).all()
 
 

@@ -9773,6 +9773,151 @@
         }
       }
     },
+    "/api/v1/companies/{slug}/orders/{identity}/unassign": {
+      "post": {
+        "tags": [
+          "Orders, quotes and delivery"
+        ],
+        "summary": "Unassign",
+        "description": "Take one Order off its planned Route; the driver keeps the Route's other Orders.",
+        "operationId": "unassign_api_v1_companies__slug__orders__identity__unassign_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 80,
+              "pattern": "^[a-zA-Z0-9-]+$",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Version"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignmentView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/companies/{slug}/routes": {
       "get": {
         "tags": [
@@ -10495,6 +10640,39 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order Id"
+            }
+          },
+          {
+            "name": "resolved",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resolved"
             }
           }
         ],
@@ -37781,7 +37959,8 @@
                 "type": "null"
               }
             ],
-            "title": "Window Start"
+            "title": "Window Start",
+            "description": "A pickup's ready time; a drop-off's earliest delivery time."
           },
           "window_end": {
             "anyOf": [
@@ -37793,19 +37972,21 @@
                 "type": "null"
               }
             ],
-            "title": "Window End"
+            "title": "Window End",
+            "description": "A drop-off's delivery deadline. A pickup has only a ready time: a sent value is ignored. A windowed service sets it from the pickup; Same-Day sets it to 17:00 company time on the pickup date (23:59 after a later pickup), a suggestion only."
           },
           "service_minutes": {
             "type": "integer",
             "maximum": 480.0,
             "minimum": 0.0,
             "title": "Service Minutes",
-            "description": "Planned minutes at the stop. Omit to use the company planned stop time for the load size.",
+            "description": "Read-only: the company planned stop time for the load size; a sent value is ignored.",
             "default": 10
           },
           "unattended_allowed": {
             "type": "boolean",
             "title": "Unattended Allowed",
+            "description": "Read-only: every drop-off may be left unattended with safe placement and a photo, a pickup never; a sent value is ignored.",
             "default": false
           },
           "photo_required": {
@@ -38308,6 +38489,11 @@
             "type": "string",
             "title": "Service Name"
           },
+          "same_day": {
+            "type": "boolean",
+            "title": "Same Day",
+            "default": false
+          },
           "load_size": {
             "anyOf": [
               {
@@ -38628,6 +38814,13 @@
                 "type": "null"
               }
             ]
+          },
+          "open_issues": {
+            "items": {
+              "$ref": "#/components/schemas/OpenIssueView"
+            },
+            "type": "array",
+            "title": "Open Issues"
           }
         },
         "type": "object",
@@ -40471,11 +40664,6 @@
             },
             "type": "array",
             "title": "Photo Ids"
-          },
-          "holds_completion": {
-            "type": "boolean",
-            "title": "Holds Completion",
-            "default": true
           }
         },
         "type": "object",
@@ -42085,6 +42273,39 @@
           "read_at"
         ],
         "title": "NotificationView"
+      },
+      "OpenIssueView": {
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Order Id"
+          },
+          "stop_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Id"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "stop_id",
+          "summary"
+        ],
+        "title": "OpenIssueView",
+        "description": "An unresolved report on one of the route's Orders, by reason names only (no notes or dispatcher text)."
       },
       "OrderAttentionReason": {
         "properties": {
@@ -45666,7 +45887,8 @@
                 "type": "null"
               }
             ],
-            "title": "Window Start"
+            "title": "Window Start",
+            "description": "A pickup's ready time; a drop-off's earliest delivery time."
           },
           "window_end": {
             "anyOf": [
@@ -45678,19 +45900,21 @@
                 "type": "null"
               }
             ],
-            "title": "Window End"
+            "title": "Window End",
+            "description": "A drop-off's delivery deadline. A pickup has only a ready time: a sent value is ignored. A windowed service sets it from the pickup; Same-Day sets it to 17:00 company time on the pickup date (23:59 after a later pickup), a suggestion only."
           },
           "service_minutes": {
             "type": "integer",
             "maximum": 480.0,
             "minimum": 0.0,
             "title": "Service Minutes",
-            "description": "Planned minutes at the stop. Omit to use the company planned stop time for the load size.",
+            "description": "Read-only: the company planned stop time for the load size; a sent value is ignored.",
             "default": 10
           },
           "unattended_allowed": {
             "type": "boolean",
             "title": "Unattended Allowed",
+            "description": "Read-only: every drop-off may be left unattended with safe placement and a photo, a pickup never; a sent value is ignored.",
             "default": false
           },
           "photo_required": {

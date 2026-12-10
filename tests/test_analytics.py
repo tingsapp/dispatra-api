@@ -7,6 +7,7 @@ import io
 from sqlalchemy import text
 from conftest import login, company, post, owner_engine
 from test_manual_operations import BASE, check, new_order, booking, assign, finish, setup  # noqa: F401
+from timed_service import timed_service
 
 
 def test_summary_distinguishes_driver_proof_from_dispatcher_completion(setup):
@@ -41,7 +42,8 @@ def test_summary_distinguishes_driver_proof_from_dispatcher_completion(setup):
 
 def test_multi_delivery_outcome_and_pod_require_every_dropoff(setup):
     w = setup; client = w['client']
-    payload = booking(w['shipper']['id'], w['service'], w['type_id'])
+    # Off Same-Day, booked delivery times are deadlines that completions are scored against.
+    payload = booking(w['shipper']['id'], timed_service(w), w['type_id'])
     second = deepcopy(payload['stops'][1]); second['id'] = str(uuid4()); payload['stops'].append(second)
     item = deepcopy(payload['items'][0]); item.update(id=str(uuid4()), delivery_id=second['id']); payload['items'].append(item)
     end = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()

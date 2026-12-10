@@ -16,7 +16,7 @@ from app.database import context, engine
 from app.events import publish
 from app.models import now, Organization
 from app.services import audit
-from app.operations import dispatch
+from app.operations import dispatch, same_day
 from app.operations.calendar import closed_reason, day_bounds
 from app.operations.common import command, company_lock, record, settings
 from app.operations.models import Order, Route, Settings
@@ -47,7 +47,7 @@ def brief(order):
     stops, items = order.facts['stops'], order.facts['items']
     return {'scheduled_pickup': order.scheduled_at.isoformat(), 'pickups': sum(s['kind'] == 'PICKUP' for s in stops),
         'deliveries': sum(s['kind'] == 'DROPOFF' for s in stops),
-        'delivery_deadlines': [s['window_end'] for s in stops if s['kind'] == 'DROPOFF' and s.get('window_end')],
+        'delivery_deadlines': [] if same_day.flexible(order) else [s['window_end'] for s in stops if s['kind'] == 'DROPOFF' and s.get('window_end')],
         'pieces': sum(int(i['quantity']) for i in items), 'total_weight_kg': round(sum(float(i['weight_kg']) * int(i['quantity']) for i in items), 1),
         'dangerous_goods': any(i.get('dangerous_goods') for i in items), 'fragile': any(i.get('fragile') for i in items),
         'service': ((order.pricing.get('context') or {}).get('service') or {}).get('name')}
@@ -279,5 +279,5 @@ def resource_changed(db, organization_id, since):
     from app.events.models import Event
     return db.scalar(select(Event.id).where(Event.organization_id==organization_id, Event.created_at>since,
         Event.type.in_(['driver.updated','vehicle.updated','driver.location_updated','duty.started','duty.started_by_dispatcher',
-            'route.progress','route.resequenced','route.order_cancelled','route.completed','route.acknowledged','issue.resolved','watch.detected',
+            'route.progress','route.resequenced','route.order_cancelled','route.order_removed','route.completed','route.acknowledged','issue.resolved','watch.detected',
             'watch.escalated','watch.resolved','watch.driver_replied','settings.updated'])).limit(1)) is not None

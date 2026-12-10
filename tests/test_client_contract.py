@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from conftest import HEADERS, login, post
 from test_manual_operations import setup, booking, check, BASE, new_order
+from timed_service import timed_service
 
 
 def archive(client, resource, row, key=None):
@@ -96,7 +97,7 @@ def test_shippers_have_no_payment_terms(setup):
 
 def test_monitor_derives_attention_without_changing_order_status(setup):
     w = setup
-    body = booking(w['shipper']['id'], w['service'], w['type_id'])
+    body = booking(w['shipper']['id'], timed_service(w), w['type_id'])
     body['scheduled_at'] = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
     body['stops'][0]['window_end'] = (datetime.now(timezone.utc) - timedelta(minutes=90)).isoformat()
     body['stops'][1]['window_end'] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
@@ -104,34 +105,49 @@ def test_monitor_derives_attention_without_changing_order_status(setup):
     monitor = check(w['client'].get(BASE + '/monitor'))
     projected = next(item for item in monitor['orders'] if item['id'] == order['id'])
     assert projected['status'] == 'NEW'
-    assert {'LATE_START', 'AT_RISK'}.issubset(projected['attention_flags'])
-    assert {item['kind'] for item in monitor['needs_attention'] if item['order_id'] == order['id']} >= {'LATE_START', 'AT_RISK'}
+    # A sent pickup end is ignored: a pickup has a ready time only, so there is no LATE_START.
+    assert 'AT_RISK' in projected['attention_flags'] and 'LATE_START' not in projected['attention_flags']
+    assert order['facts']['stops'][0]['window_end'] is None
+    assert 'AT_RISK' in {item['kind'] for item in monitor['needs_attention'] if item['order_id'] == order['id']}
     assert check(w['client'].get(BASE + f'/orders/{order["id"]}'))['status'] == 'NEW'
 
 
 def test_order_attention_lists_past_orders_with_their_reasons_and_matches_the_badge(setup):
     w = setup
     past = datetime.now(timezone.utc) - timedelta(days=3)
-    body = booking(w['shipper']['id'], w['service'], w['type_id'])
+    body = booking(w['shipper']['id'], timed_service(w), w['type_id'])
     body['scheduled_at'] = past.isoformat()
     body['stops'][0]['window_end'] = (past + timedelta(hours=1)).isoformat()
     body['stops'][1]['window_end'] = (past + timedelta(hours=4)).isoformat()
     late = check(post(w['client'], BASE + '/orders', body), 201)
-    later = booking(w['shipper']['id'], w['service'], w['type_id'])
+    later = booking(w['shipper']['id'], timed_service(w), w['type_id'])
     later['scheduled_at'] = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
     upcoming = check(post(w['client'], BASE + '/orders', later), 201)
     # A past day is outside the Monitor, but the Orders list still has to say why the Order needs dispatch.
     assert late['id'] not in {item['id'] for item in check(w['client'].get(BASE + '/monitor'))['orders']}
     rows = check(w['client'].get(BASE + '/order-attention'))
     reasons = {row['order_id']: {reason['kind'] for reason in row['reasons']} for row in rows}
-    assert {'LATE_START', 'AT_RISK', 'DUE'} <= reasons[late['id']]
+    assert {'AT_RISK', 'DUE'} <= reasons[late['id']] and 'LATE_START' not in reasons[late['id']]
     missed = {reason['kind']: reason for row in rows if row['order_id'] == late['id'] for reason in row['reasons']}
-    assert datetime.fromisoformat(missed['LATE_START']['deadline']) == past + timedelta(hours=1)
     assert datetime.fromisoformat(missed['AT_RISK']['deadline']) == past + timedelta(hours=4)
-    assert missed['LATE_START']['description'].startswith('Pickup window ended ') and missed['LATE_START']['description'].endswith('; no pickup recorded.')
     assert missed['AT_RISK']['description'].endswith(' passed; not delivered.') and missed['DUE']['deadline'] is None
     assert upcoming['id'] not in reasons or not reasons[upcoming['id']] & {'LATE_START', 'AT_RISK', 'DUE'}
     assert check(w['client'].get(BASE + '/order-attention-count'))['count'] == len(rows)
+
+
+def test_same_day_times_raise_no_attention_or_pickup_due(setup):
+    w = setup
+    past = datetime.now(timezone.utc) - timedelta(hours=3)
+    body = booking(w['shipper']['id'], w['service'], w['type_id'])
+    body['scheduled_at'] = past.isoformat()
+    body['stops'][0]['window_end'] = (past + timedelta(minutes=30)).isoformat()
+    body['stops'][1]['window_end'] = (past + timedelta(hours=1)).isoformat()
+    order = check(post(w['client'], BASE + '/orders', body), 201)
+    monitor = check(w['client'].get(BASE + '/monitor'))
+    assert next(item for item in monitor['orders'] if item['id'] == order['id'])['attention_flags'] == []
+    assert not {item['kind'] for item in monitor['needs_attention'] if item['order_id'] == order['id']} & {'LATE_START', 'AT_RISK', 'DUE'}
+    reasons = {reason['kind'] for row in check(w['client'].get(BASE + '/order-attention')) if row['order_id'] == order['id'] for reason in row['reasons']}
+    assert not reasons & {'LATE_START', 'AT_RISK', 'DUE'}
 
 
 def test_public_entity_numbers_are_company_scoped_and_server_owned(setup, monkeypatch):

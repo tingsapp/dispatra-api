@@ -26,9 +26,13 @@ def test_windowed_service_sets_the_delivery_deadline_from_the_pickup_on_create_a
     body['stops'][0]['window_start'] = (ready + timedelta(hours=1)).isoformat()
     order = check(edit(w, order, body))
     assert deadline(order) == ready + timedelta(hours=3)
-    # Same-Day keeps the deadline as entered, or none.
+    # Same-Day sets its suggested delivery to 17:00 on the pickup date (23:59 after a later pickup), whatever was sent.
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo('America/Vancouver')
     plain = new_order(w)
-    assert next(s for s in plain['facts']['stops'] if s['kind'] == 'DROPOFF').get('window_end') is None
+    suggested = deadline(plain).astimezone(zone)
+    assert suggested.date() == datetime.fromisoformat(plain['scheduled_at']).astimezone(zone).date()
+    assert (suggested.hour, suggested.minute) in ((17, 0), (23, 59))
 
 
 def test_direct_order_holds_its_driver_until_it_is_delivered(setup):

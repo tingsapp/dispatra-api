@@ -12,6 +12,7 @@ from .models import Order, Shipper, Driver, Vehicle, Catalog, Route, Location, D
 from .schemas import AnalyticsView, DriverActivityView, MonitorView, OrderAttentionView
 from .common import record, settings as company_settings
 from .attention import flags as attention_flags
+from . import same_day
 
 router = APIRouter(prefix='/api/v1/companies/{slug}', tags=['Operations reporting'])
 
@@ -91,7 +92,7 @@ def verified_proof(stop, visit, evidence, driver_id):
     accepted = set(movement.get('evidence_ids') or [])
     kinds = {e.kind for e in evidence if str(e.id) in accepted and e.driver_id == driver_id}
     if movement.get('unattended'):
-        valid = stop.data.get('unattended_allowed') and movement.get('safe_placement') and 'PHOTO' in kinds
+        valid = movement.get('safe_placement') and 'PHOTO' in kinds
     else:
         valid = bool(movement.get('recipient_name')) and 'SIGNATURE' in kinds
     return bool(valid and (not stop.data.get('photo_required') or 'PHOTO' in kinds))
@@ -129,7 +130,8 @@ def analytics(slug: str, db: DB, date_from: datetime | None = None, date_to: dat
     for order in sorted(orders, key=lambda o: (o.scheduled_at, str(o.id)), reverse=True):
         drops = [s for s in order.facts['stops'] if s['kind'] == 'DROPOFF']
         completed = order.status == 'COMPLETED'
-        known = completed and bool(drops) and all(s.get('window_end') and s['id'] in observed and observed[s['id']][0].completed_at and observed[s['id']][0].arrived_at and observed[s['id']][0].movements.get('completed_by') != 'DISPATCHER' for s in drops)
+        # A Same-Day Order's times are suggestions, so it is never scored on time or late.
+        known = completed and bool(drops) and not same_day.flexible(order) and all(s.get('window_end') and s['id'] in observed and observed[s['id']][0].completed_at and observed[s['id']][0].arrived_at and observed[s['id']][0].movements.get('completed_by') != 'DISPATCHER' for s in drops)
         outcome = ('ON_TIME' if all(observed[s['id']][0].completed_at <= datetime.fromisoformat(s['window_end']) for s in drops) else 'LATE') if known else 'NOT_MEASURED'
         route = routes.get(order.route_id)
         driver = drivers.get(route.driver_id) if route else None

@@ -32,12 +32,10 @@ def report(db, actor, identity, data, key, *, monitor_incident_id=None):
             if problem := policy.check(data.reasons, data.description, data.photo_ids): raise HTTPException(422, problem)
             fields.update(kind=policy.issue_kind(data.reasons), description=policy.describe(data.reasons, data.description))
         row = Issue(organization_id=actor.organization_id, order_id=identity, **fields, reasons=list(data.reasons),
-            photo_ids=[str(p) for p in data.photo_ids], holds_completion=not data.reasons or policy.holds_completion(data.reasons))
+            photo_ids=[str(p) for p in data.photo_ids], holds_completion=not data.reasons or policy.serious(data.reasons))
         db.add(row); db.flush(); audit(db, actor, 'issue.reported', row.id, actor.organization_id)
         from app.order_watch.commands import reported
         reported(db, actor, row, monitor_incident_id)
-        if order.status == 'COMPLETED' and row.holds_completion:
-            order.status = 'IN_PROGRESS'; order.completed_at = None; changed(db, actor, order, 'order.completion_held')
         return jsonable_encoder(dump(row))
     # Empty new fields stay out of the request fingerprint, so older reports replay unchanged.
     payload = {k: v for k, v in data.model_dump(mode='json').items() if k not in ('reasons', 'photo_ids') or v}
@@ -52,13 +50,27 @@ def resolve(db, actor, identity, data, key):
         order = record(db, Order, actor, row.order_id, True)
         pending = db.scalar(select(RouteStop.id).join(OrderStop, OrderStop.id == RouteStop.stop_id).where(
             OrderStop.order_id == order.id, RouteStop.organization_id == actor.organization_id, RouteStop.status != 'COMPLETED'))
-        unresolved = db.scalar(select(Issue.id).where(Issue.organization_id == actor.organization_id, Issue.order_id == order.id, Issue.resolved.is_(False), Issue.holds_completion.is_(True)))
-        if order.status == 'IN_PROGRESS' and order.route_id and not pending and not unresolved:
-            apply_extra_time(db, actor, order)
-            order.status, order.completed_at = 'COMPLETED', now()
-            changed(db, actor, order, 'order.completed')
+        # An Order held by issues before completion stopped waiting for them (2026-12-09) completes now.
+        if order.status == 'IN_PROGRESS' and order.route_id and not pending: complete(db, actor, order, now())
         return jsonable_encoder(dump(row))
     return command(db, actor, key, 'issue-resolve:' + str(identity), data.model_dump(), run)
+
+
+def complete(db, actor, order, at):
+    """Complete an Order: price its Extra time and resolve every report still open on it. Reports never hold completion;
+    whoever completes is asked first to make sure they are handled."""
+    apply_extra_time(db, actor, order)
+    order.status, order.completed_at = 'COMPLETED', at
+    changed(db, actor, order, 'order.completed')
+    from .orders import company_scope
+    # The driver who completes the Order may not see reports filed by dispatch.
+    with company_scope(db, actor):
+        for issue in db.scalars(select(Issue).where(Issue.organization_id == actor.organization_id, Issue.order_id == order.id, Issue.resolved.is_(False)).with_for_update()).all():
+            issue.resolved, issue.resolution = True, RESOLVED_ON_COMPLETION
+            changed(db, actor, issue, 'issue.resolved')
+
+
+RESOLVED_ON_COMPLETION = 'Resolved automatically when the order was completed.'
 
 
 def resolve_many(db, actor, data, key):

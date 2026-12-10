@@ -12,6 +12,7 @@ from app.dispatch.geography import movement, zone
 from app.operations.routing import optimize
 from conftest import HEADERS, login, company, post, owner_engine
 from test_manual_operations import BASE, check, address, booking, new_order, assign, setup
+from timed_service import timed_service
 from test_dispatch_agent import fleet, mode, suggest
 
 
@@ -257,18 +258,19 @@ def test_live_insertion_can_collect_nearer_pickup_before_old_delivery(fleet,monk
     """Actual assignment replans from GPS, preserving custody, arrival and deadlines."""
     from app.operations import travel
     w=fleet
+    # Stop minutes are the company's; zero keeps the planned times on the stubbed road costs.
+    monkeypatch.setattr('app.operations.pricing.planned_stop_minutes',lambda db,actor,b:b.model_copy(update={'stops':[s.model_copy(update={'service_minutes':0}) for s in b.stops]}))
     raw=booking(w['shipper']['id'],w['service'],w['type_id'])
-    for stop in raw['stops']:stop['service_minutes']=0
     raw['stops'][1]['address']=address(lat=49.28)
     raw['items'][0]['weight_kg']='900' if constraint=='capacity' else '10'
-    if constraint=='deadline':raw['stops'][1]['window_end']=(now()+timedelta(minutes=6)).isoformat()
+    # Off Same-Day the booked delivery time is a deadline the live insertion must keep.
+    if constraint=='deadline':raw['service_id']=timed_service(w);raw['stops'][1]['window_end']=(now()+timedelta(minutes=6)).isoformat()
     first=new_order(w,**raw);route=assign(w,first)
     route=check(post(w['mobile'],BASE+f'/driver/routes/{route["id"]}/start',dict(version=route['version'],generation=route['generation'],supports_live_updates=True)))
     route=complete_pickup(w,route);gps(w)
     old_delivery=route['stops'][1]
     if constraint=='arrived':route=arrive(w,route,old_delivery)
     raw=booking(w['shipper']['id'],w['service'],w['type_id'])
-    for stop in raw['stops']:stop['service_minutes']=0
     raw['stops'][0]['address']=address(lat=49.265)
     raw['stops'][1]['address']=address(lat=49.29)
     raw['items'][0]['weight_kg']='200' if constraint=='capacity' else '10'

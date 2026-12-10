@@ -11,6 +11,7 @@ from app.dispatch import rank, service, worker
 from app.operations.schemas import RateData
 from conftest import login, company, post, HEADERS, owner_engine
 from test_manual_operations import BASE, check, address, booking, new_order, setup  # noqa: F401  (setup is a fixture)
+from timed_service import timed_service
 
 
 def mode(client, value):
@@ -293,12 +294,14 @@ def test_recorded_gps_and_shipper_restriction_reasons_are_not_replaced_by_capaci
 
 def test_passed_drop_off_deadline_is_one_clear_order_reason(fleet):
     w = fleet; client = w['client']; mode(client, 'AUTO')
-    late = new_order(w)
+    late = new_order(w, service_id=timed_service(w))
+    same_day = new_order(w)
     with owner_engine.begin() as db:
         # Picked up this morning, due an hour ago: no driver can make it any more.
         db.execute(text("""UPDATE orders SET scheduled_at=now()-interval '5 hours', facts=jsonb_set(jsonb_set(facts, '{stops,0,window_start}',
             to_jsonb(to_char((now()-interval '5 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"'))), '{stops,1,window_end}',
-            to_jsonb(to_char((now()-interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"'))) WHERE id=:id"""), {'id': late['id']})
+            to_jsonb(to_char((now()-interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"'))) WHERE id IN (:id, :same_day)"""),
+            {'id': late['id'], 'same_day': same_day['id']})
     refused = suggest(client, late)
     assert refused.status_code == 409 and 'Drop-off deadline' in refused.json()['error']['message']
     assert 'has already passed' in refused.json()['error']['message'] and 'Change the drop-off time' in refused.json()['error']['message']
@@ -308,3 +311,6 @@ def test_passed_drop_off_deadline_is_one_clear_order_reason(fleet):
     assert manual.status_code == 409 and 'Drop-off deadline' in manual.json()['error']['message']
     [organization_id] = service.auto_companies()
     assert late['id'] not in {str(identity) for identity in service.due(organization_id)}
+    # The same passed times on Same-Day are only suggestions: the Order is still dispatched.
+    assert same_day['id'] in {str(identity) for identity in service.due(organization_id)}
+    assert 'deadline' not in suggest(client, same_day).text.lower()

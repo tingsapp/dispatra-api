@@ -150,13 +150,12 @@ class PrepareTests(unittest.TestCase):
 
 
 class MovableTests(unittest.TestCase):
-    def test_locked_or_shared_routes_cannot_move(self):
+    def test_locked_routes_cannot_move_and_shared_routes_can(self):
         from unittest.mock import Mock
         db = Mock()
         self.assertIn('locked', actions.movable(db, ORG, order(), SimpleNamespace(status='PLANNED', locked=True)))
+        # Moving takes only this order off the route, so other orders on it do not block the move.
         db.scalars.return_value.all.return_value = ['ORD-7']
-        self.assertIn('shares a route with ORD-7', actions.movable(db, ORG, order(), SimpleNamespace(status='PLANNED', locked=False, id=uuid4())))
-        db.scalars.return_value.all.return_value = []
         self.assertIsNone(actions.movable(db, ORG, order(), SimpleNamespace(status='PLANNED', locked=False, id=uuid4())))
 
 

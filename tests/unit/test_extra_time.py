@@ -25,10 +25,11 @@ def test_responsibility_follows_the_reasons_at_a_stop():
     assert stop_reasons.stop_responsibility(['WAITING_FOR_STAFF', 'ITEMS_NOT_READY']) == 'SHIPPER'
     assert stop_reasons.stop_responsibility(['WAITING_FOR_STAFF', 'VEHICLE_PROBLEM']) == 'CARRIER'
     assert stop_reasons.stop_responsibility(['TRAFFIC']) == 'UNDECIDED'
-    assert stop_reasons.holds_completion(['WAITING_FOR_STAFF', 'HANDLING_IN_PROGRESS']) is False
-    assert stop_reasons.holds_completion(['WAITING_FOR_STAFF', 'DAMAGED_ITEM']) is True
+    assert stop_reasons.stop_responsibility(['TRAFFIC', 'ITEMS_NOT_READY']) == 'SHIPPER'
+    assert stop_reasons.serious(['WAITING_FOR_STAFF', 'HANDLING_IN_PROGRESS']) is False
+    assert stop_reasons.serious(['WAITING_FOR_STAFF', 'DAMAGED_ITEM']) is True
     assert stop_reasons.issue_kind(['WAITING_FOR_STAFF', 'VEHICLE_PROBLEM', 'MISSING_ITEMS']) == 'VEHICLE'
-    assert stop_reasons.describe(['WAITING_FOR_STAFF'], ' Dock closed ') == 'Waiting for staff\n\nDock closed'
+    assert stop_reasons.describe(['WAITING_FOR_STAFF'], ' Dock closed ') == 'Waiting for site staff\n\nDock closed'
 
 
 def test_report_and_reply_share_one_reason_list():

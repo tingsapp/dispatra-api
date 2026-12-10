@@ -2,13 +2,14 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from app.models import now
 from app.operations import dispatch
 from app.operations.pricing import service_window
-from app.operations.schemas import Booking, CatalogData
+from app.operations.schemas import Booking, CatalogData, SettingsData
 
 
 def order(number, status='ASSIGNED', exclusive=False):
@@ -31,9 +32,18 @@ class ServiceWindowTests(unittest.TestCase):
         self.actor = SimpleNamespace(organization_id=uuid4())
         self.service = uuid4()
 
-    def db(self, hours):
-        db = Mock(); db.get.return_value = SimpleNamespace(organization_id=self.actor.organization_id, kind='SERVICE', data=CatalogData(name='Rush', window_hours=hours).model_dump(mode='json'))
+    def db(self, hours, code='RUSH'):
+        db = Mock(); db.get.return_value = SimpleNamespace(organization_id=self.actor.organization_id, kind='SERVICE', code=code, data=CatalogData(name='Rush', window_hours=hours).model_dump(mode='json'))
         return db
+
+    def test_same_day_delivery_is_set_to_five_pm_on_the_pickup_date_whatever_was_sent(self):
+        vancouver = ZoneInfo('America/Vancouver')
+        with patch('app.operations.pricing.settings', return_value=(None, SettingsData(time_zone='America/Vancouver'))):
+            # The sent delivery time becomes 17:00 local on the 11:00 local pickup's date.
+            result = service_window(self.db(None, 'SAME_DAY'), self.actor, booking(self.service, datetime(2026, 12, 3, 11, tzinfo=vancouver)))
+            self.assertEqual(result.stops[1].window_end, datetime(2026, 12, 3, 17, tzinfo=vancouver))
+            late = service_window(self.db(None, 'SAME_DAY'), self.actor, booking(self.service, datetime(2026, 12, 3, 18, tzinfo=vancouver)))
+            self.assertEqual(late.stops[1].window_end, datetime(2026, 12, 3, 23, 59, tzinfo=vancouver))
 
     def test_window_sets_delivery_from_pickup_time(self):
         ready = datetime(2026, 12, 3, 11, 0, tzinfo=timezone.utc)

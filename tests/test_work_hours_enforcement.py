@@ -10,6 +10,7 @@ from app.operations.schemas import SettingsData
 from conftest import HEADERS, login, post
 from test_manual_operations import BASE, check, booking, setup
 from test_dispatch_agent import mode
+from timed_service import timed_service
 
 ZONE = ZoneInfo('America/Vancouver')
 HOURS = [{'day': d, 'open': d not in {'SAT', 'SUN'}, 'start': '08:00', 'end': '17:00'} for d in ('MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN')]
@@ -32,6 +33,10 @@ def test_closed_reason_checks_holidays_closed_days_and_hours_in_company_time():
     assert closed_reason(SettingsData(), local(2026, 11, 22, 19)) == 'Sunday pickups are 06:00–19:00.'
     late = SettingsData(work_hours=[h | {'open': True, 'end': '23:59'} for h in HOURS])
     assert closed_reason(late, local(2026, 11, 22, 23, 59)) is None
+    # Day only (Same-Day): any hour of an open day; holidays and closed weekdays still refuse.
+    assert closed_reason(config, local(2026, 11, 23, 6), day_only=True) is None
+    assert closed_reason(config, local(2026, 11, 21, 10), day_only=True) == 'Closed on Saturdays.'
+    assert closed_reason(config, local(2026, 12, 25, 10), day_only=True) == 'Closed on Christmas Day (Dec 25).'
 
 
 def next_monday(hour):
@@ -47,14 +52,15 @@ def calendar(client, holidays=()):
 
 
 def test_shippers_book_only_in_work_hours_and_dispatchers_may_override(setup):
-    w = setup
+    w = setup; timed = timed_service(w)
     holiday = next_monday(10) + timedelta(days=1)
     calendar(w['client'], [{'date': holiday.date().isoformat(), 'name': 'Company Day'}])
     with TestClient(app, headers=HEADERS) as portal:
         login(portal, 'customer', 'acme', w['shipper']['email'], w['shipper']['initial_password'])
         prefs = check(portal.get(BASE + '/booking-preferences'))
         assert prefs['work_hours'] == HOURS and prefs['holidays'][0]['name'] == 'Company Day'
-        body = booking(w['shipper']['id'], w['service'], w['type_id'])
+        # Off Same-Day the pickup time must be in work hours.
+        body = booking(w['shipper']['id'], timed, w['type_id'])
         early = post(portal, BASE + '/orders', body | {'scheduled_at': next_monday(6).isoformat()})
         assert early.status_code == 422 and 'Monday pickups are 08:00–17:00' in early.text
         closed = post(portal, BASE + '/orders', body | {'scheduled_at': holiday.isoformat()})
@@ -63,6 +69,11 @@ def test_shippers_book_only_in_work_hours_and_dispatchers_may_override(setup):
         moved = portal.put(BASE + f'/orders/{order["id"]}', json={'version': order['version'], 'booking': body | {'scheduled_at': next_monday(18).isoformat()}},
             headers={'Idempotency-Key': str(uuid4())})
         assert moved.status_code == 422
+        # A Same-Day pickup time is a suggestion: only the day must be open.
+        flexible = booking(w['shipper']['id'], w['service'], w['type_id'])
+        assert check(post(portal, BASE + '/orders', flexible | {'scheduled_at': next_monday(6).isoformat()}), 201)['status'] == 'NEW'
+        refused = post(portal, BASE + '/orders', flexible | {'scheduled_at': holiday.isoformat()})
+        assert refused.status_code == 422 and 'Closed on Company Day' in refused.text and 'pickup day' in refused.text
     after_hours = booking(w['shipper']['id'], w['service'], w['type_id']) | {'scheduled_at': next_monday(19).isoformat()}
     assert check(post(w['client'], BASE + '/orders', after_hours), 201)['status'] == 'NEW'
 

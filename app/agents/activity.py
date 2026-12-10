@@ -17,7 +17,7 @@ LABELS = {
     'order.started': 'Order in progress', 'order.completed': 'Order completed',
     'order.cancelled': 'Order cancelled', 'order.archived': 'Order archived', 'order.restored': 'Order restored', 'order.completion_held': 'Completion needs review',
     'route.created': 'Route prepared', 'route.optimized': 'Route optimized',
-    'route.started': 'Route started', 'route.released': 'Route released', 'route.order_cancelled': 'Cancelled order removed from route',
+    'route.started': 'Route started', 'route.released': 'Route released', 'route.order_cancelled': 'Cancelled order removed from route', 'route.order_removed': 'Unassigned order removed from route',
     'route.completed': 'Route completed', 'route.resequenced': 'Stop order changed by driver', 'stop.arrived': 'Arrival recorded',
     'stop.completed': 'Stop completed', 'evidence.accepted': 'Delivery evidence accepted',
     'issue.reported': 'Operational issue reported', 'issue.resolved': 'Operational issue resolved',

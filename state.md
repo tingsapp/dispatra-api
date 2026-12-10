@@ -1,3 +1,27 @@
+2026-12-10 Same-Day drop-off time is set by the API on every save: 17:00 company time on the latest linked pickup's date (23:59 after a later pickup), whatever was sent. OpenAPI regenerated.
+Checks: unit service_windows, stop_time, same_day, intake_resolution 31 pass (Vancouver is UTC-7 all year from Nov 2026 in tzdata); test_service_windows DB test updated, not run.
+
+2026-12-10 Email intake books one pallet per palletized piece (Qty is the pallet count), matching the order form; `pallets_each` above 1 no longer multiplies.
+Checks: tests/unit/test_intake_resolution.py 17/17.
+
+2026-12-10 A pickup has a ready time only: `StopInput` drops pickup `window_end`, migration 0082 clears saved ones, LATE_START no longer raised, email intake puts a pickup closing time in instructions. Stop `service_minutes` is read-only (company planned time). OpenAPI regenerated.
+Checks: unit tests stop_time, same_day, unattended, intake_resolution, service_windows and 8 more: 123 pass; test_regions fails on an older missing import. DB tests updated, not run (no DB credentials); migration not run.
+
+2026-12-10 Unassigning one Order no longer releases the driver's whole route: `POST /orders/{id}/unassign` (`dispatch.unassign_order`) takes only that Order off an unlocked planned route, re-plans the rest (`route.order_removed`, driver notified) and releases an emptied route; chat single-order unassign/move uses it, "unassign Alex's orders" keeps route release (`ORDER.UNASSIGN_ROUTE`). openapi.json regenerated (also picked up other sessions' stop-window descriptions).
+Checks: assistant unit 56/56; demo-data run in a rolled-back transaction (DDO-3967 off, DDO-8589 kept, last one released the route); new test_manual_operations case not run (no test DB credentials). Local API and dispatch worker restarted.
+
+2026-12-10 Same-Day Shipper bookings check only the pickup day (holiday or closed weekday), not the clock time (`closed_reason(day_only=True)` in `check_open_hours`); other services keep the work-hours check.
+Checks: day_only cases verified directly (closed_reason); test_work_hours_enforcement updated (timed service for hours, Same-Day early pickup allowed, holiday refused) but not run: no test DB credentials. Local API not restarted.
+
+2026-12-10 Same-Day (`SAME_DAY`, `same_day.py`) times are suggestions: no LATE_START/AT_RISK/DUE, deadline refusal, slack, route-planning windows, next-stop/tracking lateness or delay, on-time score, Order Watch deadline/route-start observation (old ones superseded); `DriverOrderView.same_day`. Other services keep deadlines (yesterday's all-services removal reverted). Every drop-off is `unattended_allowed` (read-only); POD needs safe placement + photo.
+Checks: unit + assistant 164/164 (`--noconftest`; new test_same_day 3, test_unattended_delivery 2); PostgreSQL tests updated (timed non-Same-Day `SCHEDULED` service helper, Same-Day cases in order watch, client contract, dispatch agent) but not run: no test DB credentials. openapi.json regenerated (includes other sessions' pending changes). Not released.
+
+2026-12-09 Built-in reason names made professional (Shipment not ready, Waiting for site staff, Extended loading or unloading, Site access or parking issue, Incorrect address, Damaged items, Vehicle issue, Unsuitable vehicle or equipment, Handling assistance required, Safety concern, Other issue, On schedule); saved former default names read as the new ones (`FORMER_LABELS`), typed names kept; platform-name check moved to `SettingsUpdate` so reads never fail.
+Checks: unit 88/88 (new former-names test); test_order_watch/test_manual_operations label asserts updated, not run (no test DB env); local API restarted, demo settings read the new names in the browser.
+
+2026-12-09 No issue holds Order completion: the last visit, dispatcher Complete order and issue resolve complete the Order and auto-resolve its open issues (`issues.complete`); `DriverRouteView.open_issues`, `GET /issues?order_id=&resolved=`. Platform reasons (Traffic delay neutral, Unsafe situation/Another issue REVIEW) left company settings; drivers still get them. openapi.json regenerated (other sessions' changes ride along).
+Checks: unit 87/87 (`--noconftest`, test_regions.py skipped: pre-existing DispatchZone import); new PostgreSQL test test_open_issues_never_hold_completion_and_resolve_with_it written but not run (no test DB env here); local API restarted (dispatra-local-api.service); issues order_id/resolved filter returns 200. Not deployed.
+
 2026-12-09 Platform owner recovers a deleted company account: `POST /platform/organizations/{id}/recover` restores the dispatcher login/phone (or a new login), the users and mailboxes deletion switched off, and clears the deletion; deleted companies refuse edits/Activate until then. Migration 0081 adds organizations.deletion_restore; deletion keeps the password hash; deleted/recovered audit events are private. OpenAPI regenerated; dev DB migrated to 0081. Not deployed.
 Checks: test_account_deletion 6/6 (incl. recovery with a taken login); 0081 upgrade/downgrade/upgrade; test_platform, test_company_overview, test_company_recurring, test_client_contract 36/37 (Monitor overdue-order test fails only before 02:00 Vancouver: two hours ago is yesterday). Browser: deleted on a disposable DB, recovered from admin at desktop and 375 px, dispatcher signed in with the old password.
 

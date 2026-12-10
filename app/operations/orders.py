@@ -9,8 +9,9 @@ from app.services import audit
 from .models import Catalog, Order, OrderStop, OrderItem, Issue, Driver, Route, RouteStop, Vehicle
 from .schemas import Booking, OrderView
 from .common import record, command, version, changed, company_lock, operational_shipper, settings, located
-from .pricing import quote, prepare_booking, apply_extra_time
+from .pricing import quote, prepare_booking
 from .calendar import closed_reason
+from . import same_day
 from .identifiers import issue_number
 
 
@@ -27,10 +28,12 @@ def authorized_booking(actor, booking, prospect=False):
 
 
 def check_open_hours(db, actor, booking):
-    """Shippers book pickups only in company work hours; dispatchers and intake may schedule outside them."""
+    """Shippers book pickups only in company work hours; dispatchers and intake may schedule outside them. A Same-Day
+    pickup time is a suggestion, so only its day must be open."""
     if actor.role != 'SHIPPER': return
-    reason = closed_reason(settings(db, actor)[1], booking.scheduled_at)
-    if reason: raise HTTPException(422, f'{reason} Choose a pickup time when we are open.')
+    flexible = booking.service_id in same_day.service_ids(db, actor.organization_id)
+    reason = closed_reason(settings(db, actor)[1], booking.scheduled_at, day_only=flexible)
+    if reason: raise HTTPException(422, f'{reason} Choose a pickup {"day" if flexible else "time"} when we are open.')
 
 
 @contextmanager
@@ -310,9 +313,8 @@ def complete_order(db, actor, identity, data, key):
             visit.status, visit.completed_at = 'COMPLETED', completed_at
             visit.movements = {**(visit.movements or {}), 'completed_by': 'DISPATCHER'}
             changed(db, actor, visit, 'stop.completed')
-        apply_extra_time(db, actor, row)
-        row.status, row.completed_at = 'COMPLETED', completed_at
-        changed(db, actor, row, 'order.completed')
+        from .issues import complete
+        complete(db, actor, row, completed_at)
         remaining = db.scalar(select(Order.id).where(Order.organization_id == actor.organization_id, Order.route_id == route.id,
             Order.status.in_(['NEW', 'ASSIGNED', 'IN_PROGRESS'])))
         if not remaining and route.status in {'PLANNED', 'IN_PROGRESS'}:
