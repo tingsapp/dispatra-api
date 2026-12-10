@@ -13,10 +13,10 @@ class CandidateMetrics(BaseModel):
         description='Morning pass for a Zone Rate Card Order: whether the vehicle parks in the zone of its first pickup; null when the rule does not apply')
     direction: str = 'UNKNOWN'
     heading_match: Literal['SAME', 'SIDEWAYS', 'OPPOSITE'] | None = Field(default=None,
-        description="The driver's travel (toward the end of their remaining stops, else GPS heading) against the Order's pickup-to-drop-off direction; null when parked with no route or for a trip under 2 km")
+        description="The driver's Route corridor (the pickup-to-drop-off direction of its first Order over 2 km, fixed as Orders join) against the Order's: SAME within 45 degrees, OPPOSITE from 135; null with no Route, a Route of short trips, or an Order under 2 km. Ranks SAME, then null, then SIDEWAYS, then OPPOSITE")
     pickup_near: bool | None = Field(default=None, description="Pickup within 5 km of the driver or a remaining stop, or in the same Zone Rate Card zone")
     dropoff_near: bool | None = Field(default=None, description="A drop-off within 5 km of, or in the same zone as, a remaining drop-off; null without a route")
-    on_the_way: bool = Field(default=False, description='Same direction with the pickup near and no drop-off off the route: ranked first unless it adds 15+ minutes more than the quickest driver')
+    on_the_way: bool = Field(default=False, description='Same direction with the pickup near and no drop-off off the route')
     worked_minutes: float = 0
     remaining_minutes: float = 0
     completed_orders: int = 0

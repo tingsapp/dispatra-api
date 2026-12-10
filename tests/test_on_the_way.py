@@ -29,10 +29,10 @@ def test_route_heading_the_orders_way_is_suggested_first_and_the_opposite_way_la
     assert dana['metrics']['heading_match'] == 'SAME' and dana['metrics']['on_the_way'] and dana['metrics']['dropoff_near']
     assert 'On the way: same direction, pickup and drop-off near the route' in dana['facts']
     omar = next(c for c in north['candidates'] if c['driver_id'] == w['omar']['id'])
-    assert omar['metrics']['heading_match'] is None and 'No travel direction yet (parked, no route)' in omar['facts']
+    assert omar['metrics']['heading_match'] is None and 'No route yet; any direction fits' in omar['facts']
 
     south = check(suggest(w['client'], order(w, 49.26, 49.14)))
     assert [c['driver_id'] for c in south['candidates']] == [w['omar']['id'], w['driver']['id']]
     dana = south['candidates'][1]
     assert dana['metrics']['heading_match'] == 'OPPOSITE' and not dana['metrics']['on_the_way']
-    assert 'Heading the opposite way; ranked after drivers going this way' in dana['facts']
+    assert 'Route heads the opposite way; ranked last' in dana['facts']

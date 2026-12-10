@@ -11,17 +11,26 @@ def added_minutes(candidate):
     return metrics['extra_minutes'] + metrics.get('extra_wait_minutes', 0)
 
 
-# An on-the-way driver ranks first only while adding at most this many minutes more than the quickest driver.
+# A same-direction Route ranks first only while adding at most this many minutes more than the quickest driver who is
+# not heading across or against the Order.
 ON_THE_WAY_MINUTES = 15
+HEADINGS = {'SAME': 0, 'SIDEWAYS': 2, 'OPPOSITE': 3}
+
+
+def heading_tier(candidate):
+    """The Route's corridor against the Order (see CandidateMetrics.heading_match); 1 with no Route, no corridor or a short trip."""
+    return HEADINGS.get(candidate['metrics'].get('heading_match'), 1)
 
 
 def direction_tier(candidate, candidates):
-    """0: on the Order's way (see CandidateMetrics.on_the_way) within ON_THE_WAY_MINUTES of the quickest driver; 2: heading the
-    opposite way; 1: everyone else. A ranking, never a refusal: an opposite-way driver still takes the Order when no one else can."""
-    metrics = candidate['metrics']
-    if metrics.get('heading_match') == 'OPPOSITE': return 2
-    if not metrics.get('on_the_way'): return 1
-    return 0 if added_minutes(candidate) <= min(added_minutes(c) for c in candidates) + ON_THE_WAY_MINUTES else 1
+    """0: a Route heading the Order's way, within ON_THE_WAY_MINUTES of the quickest tier 0 or 1 driver; 1: a driver with no
+    Route (a new corridor), or no direction to compare; 2: a Route heading across the Order; 3: one heading the opposite way.
+    One driver therefore takes one direction while others are free. A ranking, never a refusal: a sideways or opposite
+    Route still takes the Order when no one else can."""
+    way = heading_tier(candidate)
+    if way: return way
+    quickest = min(added_minutes(c) for c in candidates if heading_tier(c) <= 1)
+    return 0 if added_minutes(candidate) <= quickest + ON_THE_WAY_MINUTES else 1
 
 
 def priority(candidate, candidates):

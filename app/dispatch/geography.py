@@ -53,15 +53,17 @@ def trip_bearing(order):
     return heading(start, end) if km(start, end) >= MIN_TRIP_KM else None
 
 
-def travel_bearing(here, remaining, gps_bearing):
-    """Where the driver is going: toward the end of their remaining stops, else their GPS heading; None when parked with no route."""
-    end = next((s['address'] for s in reversed(remaining) if km(here, s['address']) >= MIN_TRIP_KM), None)
-    return heading(here, end) if end else gps_bearing
+def corridor(orders):
+    """A Route's direction: (bearing, first pickup) of its first Order that is not a short trip, so it stays fixed as later
+    Orders join instead of swinging toward whichever stop is last; None for a Route of short trips."""
+    first = next((o for o in orders if trip_bearing(o) is not None), None)
+    return (trip_bearing(first), first_pickup(first)) if first else None
 
 
 def alignment(driver_bearing, order, here):
     """SAME, SIDEWAYS or OPPOSITE: the driver's travel against the Order's trip; None when either has no direction.
-    Going the same way still counts as sideways when the pickup lies well behind the driver."""
+    Going the same way still counts as sideways when the pickup lies well behind `here` (the driver, or a planned
+    Route's start)."""
     trip = trip_bearing(order)
     if driver_bearing is None or trip is None: return None
     angle = turn(driver_bearing, trip)

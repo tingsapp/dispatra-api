@@ -32,7 +32,7 @@ from app.agents.telemetry import monitor_run, step
 SYSTEM = SimpleNamespace(id=None, role=None)
 RETRY = timedelta(minutes=5)
 REUSE = timedelta(minutes=2)
-RULES_SUMMARY = 'Prioritizes vehicles parked in the pickup zone in the morning, then feasible route consolidation, route detour, delivery area and workload.'
+RULES_SUMMARY = 'Prioritizes vehicles parked in the pickup zone in the morning, then routes heading the order’s direction before free drivers and free drivers before routes heading across or away, then feasible route consolidation, route detour, delivery area and workload.'
 
 
 class AgentDispatcher:
