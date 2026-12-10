@@ -1,3 +1,6 @@
+Published 2026-12-10T13:27Z as dec10_release_20261210: API 8880c74 (Same-Day times as suggestions with a fixed 17:00 drop-off, always-unattended drop-offs, pickup ready time only, read-only stop minutes, pallets per piece, account deletion/recovery, unassign one Order; migrations 0080-0082) and web fbe6995 (all client work since 90c5cb9). Driver c19290b pushed, not released to phones (needs an app build).
+Checks: on-host unit gate live 175/175, candidate 183/183; live alembic 0082, record counts unchanged, no pickup window_end left, account/deletion and same_day in live OpenAPI, Same-Day bundle served, availability ok, 14 services active, no API errors after the restart 503. Backup /var/backups/dispatra/dec10-release-20261210T132627Z (with database.dump); previous web /opt/dispatra/.web-dec10-release-old-41b360ec-3465-4b9a-829c-b0db32ed0568; stage ../work/dec10-release-20261210.
+
 2026-12-10 Same-Day drop-off time is set by the API on every save: 17:00 company time on the latest linked pickup's date (23:59 after a later pickup), whatever was sent. OpenAPI regenerated.
 Checks: unit service_windows, stop_time, same_day, intake_resolution 31 pass (Vancouver is UTC-7 all year from Nov 2026 in tzdata); test_service_windows DB test updated, not run.
 
