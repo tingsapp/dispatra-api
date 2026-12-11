@@ -1,8 +1,17 @@
-"""One candidate order shared by proposals, AI ranking and AUTO assignment: morning home zone, then direction, then route consolidation."""
+"""One candidate order shared by proposals, AI ranking and AUTO assignment, all day: on time before late, then zone fit,
+then direction, then route consolidation. Every tier only orders drivers: an Order is never held back for a better one."""
+from .geography import ZONE_FITS
+
+
+def late_tier(candidate):
+    """Drivers who arrive within every time window come before any who would arrive late."""
+    return 1 if candidate['metrics'].get('late_minutes') else 0
+
 
 def zone_tier(candidate):
-    """Morning pass: vehicles parked outside the first pickup's zone come after every feasible home-zone vehicle, however far."""
-    return 1 if candidate['metrics'].get('home_zone_match') is False else 0
+    """RETURN_LOAD, then BOTH zones, then ONE, then NONE (see geography.zone_fit); an Order without a zone ties every driver."""
+    fit = candidate['metrics'].get('zone_fit')
+    return ZONE_FITS.index(fit) if fit else len(ZONE_FITS) - 1
 
 
 def added_minutes(candidate):
@@ -39,24 +48,23 @@ def priority(candidate, candidates):
     Capacity, timing, duty, custody and road restrictions are checked by the planner
     before candidates reach this policy. Workload only breaks ties within a tier.
     """
-    metrics = candidate['metrics']
-    if not metrics.get('route_orders') or metrics.get('awaiting_duty'):
+    if not candidate['metrics'].get('route_orders'):
         return 1
-    standalone = [added_minutes(c) for c in candidates
-                  if not c['metrics'].get('route_orders') and not c['metrics'].get('awaiting_duty')]
+    standalone = [added_minutes(c) for c in candidates if not c['metrics'].get('route_orders')]
     return 0 if not standalone or added_minutes(candidate) <= min(standalone) else 1
 
 
 def tier(candidate, candidates):
-    """(zone tier, direction tier, consolidation priority); each compares only candidates in the same earlier tiers."""
-    zone = zone_tier(candidate)
-    peers = [c for c in candidates if zone_tier(c) == zone]
+    """(late tier, zone tier, direction tier, consolidation priority); each compares only candidates in the same earlier tiers."""
+    late, zone = late_tier(candidate), zone_tier(candidate)
+    peers = [c for c in candidates if late_tier(c) == late and zone_tier(c) == zone]
     way = direction_tier(candidate, peers)
-    return zone, way, priority(candidate, [c for c in peers if direction_tier(c, peers) == way])
+    return late, zone, way, priority(candidate, [c for c in peers if direction_tier(c, peers) == way])
 
 
 def ordered(candidates):
-    return sorted(candidates, key=lambda c: (*tier(c, candidates), c['score'], c['driver_number']))
+    """Late drivers, all in the last tier, go least late first."""
+    return sorted(candidates, key=lambda c: (*tier(c, candidates), c['metrics'].get('late_minutes') or 0, c['score'], c['driver_number']))
 
 
 def prefer_proposal(candidates, driver_id):

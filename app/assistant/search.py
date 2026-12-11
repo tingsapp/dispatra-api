@@ -124,9 +124,19 @@ def _stop_text(stop, zone):
 
 
 def stop_window_problem(order, zone, observed):
-    """Plain-language explanation when an Order's pickup or drop-off deadline is already past or before pickup."""
+    """Plain-language explanation when an Order's pickup or drop-off deadline is before its pickup, or already past (it is
+    still assigned, late)."""
+    from app.operations import same_day
     from app.operations.dispatch import deadline_problem
-    return deadline_problem(order, zone, observed)
+    if problem := deadline_problem(order, zone): return problem
+    if same_day.flexible(order): return None
+    for stop in (order.facts or {}).get('stops', ()):
+        try: end = datetime.fromisoformat(stop['window_end']) if stop.get('window_end') else None
+        except ValueError: continue
+        if end and end < observed:
+            kind = 'Pickup' if stop.get('kind') == 'PICKUP' else 'Drop-off'
+            return f'{kind} deadline ({end.astimezone(zone).strftime("%b %-d, %-I:%M %p %Z")}) has passed; the order is still dispatched and will arrive late.'
+    return None
 
 
 def _order_detail(db, org, row, zone, current_estimates, timing):

@@ -33728,11 +33728,6 @@
       },
       "CandidateMetrics": {
         "properties": {
-          "awaiting_duty": {
-            "type": "boolean",
-            "title": "Awaiting Duty",
-            "default": false
-          },
           "zone": {
             "anyOf": [
               {
@@ -33749,17 +33744,49 @@
             "title": "Zone Match",
             "default": false
           },
-          "home_zone_match": {
+          "zone_fit": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "string",
+                "enum": [
+                  "RETURN_LOAD",
+                  "BOTH",
+                  "ONE",
+                  "NONE"
+                ]
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Home Zone Match",
-            "description": "Morning pass for a Zone Rate Card Order: whether the vehicle parks in the zone of its first pickup; null when the rule does not apply"
+            "title": "Zone Fit",
+            "description": "The driver's zones (where the vehicle parks, where the driver is, the Route's remaining stops) against the Order's first pickup and drop-off zones, best first: RETURN_LOAD (the driver delivers in the pickup zone and the Order drops off where the vehicle parks), BOTH, ONE, NONE; null when the Order has no zone. Zones come from the Order's Zone Rate Card, else the company's default Zone Rate Card"
+          },
+          "pickup_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pickup Zone",
+            "description": "Name of the Order's first pickup zone"
+          },
+          "dropoff_zones": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dropoff Zones",
+            "description": "Names of the Order's drop-off zones"
+          },
+          "late_minutes": {
+            "type": "number",
+            "title": "Late Minutes",
+            "description": "Lateness this Order adds to the Route when no on-time plan exists; drivers who arrive on time rank first",
+            "default": 0
           },
           "direction": {
             "type": "string",
@@ -38160,30 +38187,6 @@
             "minItems": 1,
             "title": "Load Sizes",
             "description": "Load sizes the driver handles; an Order of another size cannot be assigned to them. Drivers saved before this field handle all three."
-          },
-          "shift_start": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Shift Start"
-          },
-          "shift_end": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Shift End"
           },
           "maximum_work_minutes": {
             "type": "integer",

@@ -1,7 +1,6 @@
 """Driver-owned duty, telemetry, evidence and ordered stop execution."""
 import base64
 import hashlib
-from datetime import timedelta
 from uuid import UUID
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -91,18 +90,8 @@ def start_route(db, actor, identity, data, key):
         driver = record(db, Driver, actor, actor.driver_id)
         vehicle = record(db, Vehicle, actor, route.vehicle_id)
         orders = list(db.scalars(select(Order).where(Order.organization_id == actor.organization_id, Order.route_id == route.id)))
-        actual_start = max(now(), route.planned_at)
-        shift_end = validate_candidate(db, actor, orders, driver, vehicle, actual_start)
-        delay = actual_start - route.planned_at
-        stops = {s['id']:s for order in orders for s in order.facts['stops']}
-        for visit in route.plan['stops']:
-            from datetime import datetime
-            stop = stops[visit['stop_id']]
-            arrival = datetime.fromisoformat(visit['planned_at']) + delay
-            if stop.get('window_end') and arrival > datetime.fromisoformat(stop['window_end']):
-                raise HTTPException(409,'Route is too late for a delivery window. Ask dispatch to replan.')
-            if shift_end and arrival + timedelta(minutes=stop['service_minutes']) > shift_end:
-                raise HTTPException(409,'Route would exceed the driver shift.')
+        # A late start or a window the plan already misses never stops the driver: the Route runs late and Needs Attention flags it.
+        validate_candidate(db, actor, orders, driver, vehicle)
         route.plan = {**route.plan, 'live_updates_supported': data.supports_live_updates}
         route.status, route.locked, route.started_at = 'IN_PROGRESS', True, now()
         for order in orders:

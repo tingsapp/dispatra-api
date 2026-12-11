@@ -22,6 +22,4 @@ def measure(db, actor, driver, config, route, plan, orders):
     last = plan['stops'][-1]['stop_id']
     remaining = max(0,(finish-start).total_seconds()/60) + stop_map[last].get('service_minutes',0)
     available = driver.data['maximum_work_minutes']
-    if driver.data.get('shift_start') and driver.data.get('shift_end'):
-        available = min(available, (datetime.fromisoformat(driver.data['shift_end'])-datetime.fromisoformat(driver.data['shift_start'])).total_seconds()/60)
     return round(worked,1), round(remaining,1), int(completed), round((worked+remaining)/max(available,1),3)

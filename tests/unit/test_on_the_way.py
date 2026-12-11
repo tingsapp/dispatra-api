@@ -95,9 +95,9 @@ class DirectionTierTests(unittest.TestCase):
         self.assertEqual(alignment(lane[0], order(SOUTH, MIDDLE), lane[1]), 'SAME')
         self.assertEqual(alignment(lane[0], order(SOUTH, MIDDLE), NORTH), 'SIDEWAYS')
 
-    def test_morning_home_zone_still_comes_first(self):
-        away = candidate('away', 5, heading_match='SAME', on_the_way=True, home_zone_match=False, route_orders=1)
-        home = candidate('home', 30, heading_match='OPPOSITE', home_zone_match=True, route_orders=1)
+    def test_zone_fit_still_comes_before_direction(self):
+        away = candidate('away', 5, heading_match='SAME', on_the_way=True, zone_fit='ONE', route_orders=1)
+        home = candidate('home', 30, heading_match='OPPOSITE', zone_fit='BOTH', route_orders=1)
         self.assertEqual(ordered([away, home])[0]['driver_id'], 'home')
 
     def test_reason_lines(self):

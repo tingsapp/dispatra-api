@@ -9,7 +9,7 @@ from app.models import now
 from .models import Catalog, RateCard
 from .schemas import Booking, RateData, CatalogData, SettingsData, Discount
 from .common import record, settings, operational_shipper
-from .calendar import delivered_off_day
+from .calendar import works_off_day
 from . import same_day, stop_reasons
 
 ZERO = Decimal('0')
@@ -143,7 +143,7 @@ def price_context(db, actor, booking):
         accessory = db.scalar(select(Catalog).where(Catalog.organization_id == actor.organization_id,
             Catalog.kind == 'ACCESSORIAL', Catalog.code == code, Catalog.active.is_(True)))
         if accessory: accessorials.append({**accessory.data, 'code': code, 'quantity': '1', 'id': str(accessory.id)})
-    if delivered_off_day(config, booking):
+    if works_off_day(config, booking):
         # A company that deactivated or deleted the charge does not bill it.
         accessory = db.scalar(select(Catalog).where(Catalog.organization_id == actor.organization_id,
             Catalog.kind == 'ACCESSORIAL', Catalog.code == OFF_DAY_CODE, Catalog.active.is_(True)))

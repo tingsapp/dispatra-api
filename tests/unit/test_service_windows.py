@@ -66,7 +66,7 @@ class DirectExclusivityTests(unittest.TestCase):
         vehicle = SimpleNamespace(id=uuid4(), data={'equipment': []}, archived_at=None, active=True)
         driver = SimpleNamespace(id=uuid4(), name='Sam', vehicle_id=vehicle.id, archived_at=None, active=True, data={'crew_size': 1})
         db = Mock(); db.scalar.side_effect = [object(), object()]
-        return dispatch.validate_candidate(db, SimpleNamespace(organization_id=uuid4()), orders, driver, vehicle, now())
+        return dispatch.validate_candidate(db, SimpleNamespace(organization_id=uuid4()), orders, driver, vehicle)
 
     def test_active_direct_order_holds_the_driver(self):
         for orders in ([order('O-1', exclusive=True), order('O-2')], [order('O-2'), order('O-1', exclusive=True)]):

@@ -23,11 +23,15 @@ def booked(row):
     return {s['id']: SimpleNamespace(id=s['id'], order_id=row.id, kind=s['kind'], data=s) for s in row.facts['stops']}
 
 
-def test_passed_times_still_warn_and_refuse_on_other_services():
+def test_passed_times_still_warn_on_other_services_but_stay_dispatchable():
     row = order()
     assert [flag for flag, _ in flags(row, {}, AT)] == ['AT_RISK']
     assert due_pickup(row, {}, AT)['kind'] == 'DUE'
-    assert 'deadline' in deadline_problem(row, ZoneInfo('America/Vancouver'), AT)
+    # A passed deadline is assigned late; only one set before the scheduled pickup refuses dispatch.
+    assert deadline_problem(row, ZoneInfo('America/Vancouver')) is None
+    row.scheduled_at = AT
+    assert 'earlier than the scheduled pickup' in deadline_problem(row, ZoneInfo('America/Vancouver'))
+    row.scheduled_at = AT - timedelta(hours=3)
     assert deadline(row, booked(row)['d']) == AT - timedelta(hours=1)
     assert [s['kind'] for s in evaluate(row, None, [], booked(row), None, AT)] == ['UNASSIGNED']
 
@@ -37,7 +41,7 @@ def test_same_day_times_never_warn_refuse_or_raise_observations():
     with patch.object(same_day, 'flexible', return_value=True):
         assert flags(row, {}, AT) == []
         assert due_pickup(row, {}, AT) is None
-        assert deadline_problem(row, ZoneInfo('America/Vancouver'), AT) is None
+        assert deadline_problem(row, ZoneInfo('America/Vancouver')) is None
         assert deadline(row, booked(row)['d']) is None and assignment_deadline(row, booked(row).values()) is None
         assert evaluate(row, None, [], booked(row), None, AT) == []
         # A passed planned route start is not monitored either.

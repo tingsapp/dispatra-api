@@ -67,19 +67,21 @@ class OperatingHoursAndScheduleTests(unittest.TestCase):
             status = diagnostics.company_dispatch_status(None, ORG, observed, config)
             report = diagnostics.diagnose_order(None, ACTOR, order, observed, config=config, company_status=status)
         self.assertFalse(status['company_open'])
-        self.assertIn('06:00–19:00', status['closed_reason'])
+        self.assertIn('6:00 AM–7:00 PM', status['closed_reason'])
         self.assertIn('6:00 AM', status['next_open_at'])
         joined = ' '.join(report['unassigned_reasons'])
-        self.assertIn('closed right now', joined)
+        self.assertIn('paused outside its fixed hours', joined)
         self.assertIn('6:00 AM', joined)
         self.assertEqual(report['candidates']['eligible'][0]['driver_name'], 'Naqib')
         self.assertIn('off duty', report['candidates']['excluded'][0]['reason'])
 
-    def test_next_opening_skips_holidays_and_closed_weekdays(self):
+    def test_auto_dispatch_resumes_next_morning_even_on_closed_days_and_holidays(self):
         observed = datetime(2026, 12, 5, 4, 0, tzinfo=timezone.utc)  # Fri Dec 4, 8:00 PM PST
-        config = make_config(closed_days=('SAT', 'SUN'), holidays=[Holiday(date=date(2026, 12, 7), name='Company Day')])
-        opens = diagnostics.next_opening(config, observed)
-        self.assertEqual((opens.year, opens.month, opens.day, opens.hour), (2026, 12, 8, 6))
+        config = make_config(dispatch_mode='AUTO', closed_days=('SAT', 'SUN'), holidays=[Holiday(date=date(2026, 12, 5), name='Company Day')])
+        status = diagnostics.company_dispatch_status(None, ORG, observed, config)
+        self.assertFalse(status['company_open'])
+        self.assertIn('Sat Dec 5, 2026 6:00 AM', status['next_open_at'])
+        self.assertTrue(diagnostics.company_dispatch_status(None, ORG, observed + timedelta(hours=11), config)['company_open'])
 
     def test_future_day_order_explains_pickup_day_hold(self):
         observed = datetime(2026, 11, 30, 18, 0, tzinfo=timezone.utc)  # Mon 10:00 AM PST (open)
@@ -132,23 +134,6 @@ class DecisionWorkerAndProblemsTests(unittest.TestCase):
         self.assertIn('Straight-line screening', joined)
         self.assertIsNotNone(report['retry_cooldown_until'])
         self.assertEqual(report['last_dispatch_decision']['status'], 'NO_CANDIDATE')
-
-    def test_morning_awaiting_duty_hold_explained(self):
-        observed = datetime(2026, 11, 30, 14, 15, tzinfo=timezone.utc)  # Mon 6:15 AM PST (open)
-        config = make_config(dispatch_mode='AUTO')
-        order = make_order(version=1)
-        decision = SimpleNamespace(
-            mode='AUTO', status='NO_CANDIDATE', order_version=1, created_at=observed - timedelta(minutes=6),
-            ranked_by='RULES', summary='', error_code=None, candidates=[], driver_id=None,
-            excluded=[{'driver_name': 'Expected driver', 'reason': diagnostics.AWAITING_DUTY_MARKER}],
-        )
-        with patch.object(diagnostics, 'worker_health', return_value=healthy_worker(observed - timedelta(seconds=10))), \
-             patch.object(diagnostics, '_latest_decisions', return_value=(decision, decision)), \
-             patch.object(diagnostics, '_order_problems', return_value=[]), \
-             patch.object(diagnostics, '_recent_events', return_value=[]), \
-             patch.object(diagnostics, 'evaluate', return_value=([], [{'driver_name': 'Naqib', 'reason': 'Driver must be On Duty before assignment.'}])):
-            report = diagnostics.diagnose_order(None, ACTOR, order, observed, config=config)
-        self.assertIn('Morning roster allocation is waiting for the scheduled driver to confirm On Duty', ' '.join(report['unassigned_reasons']))
 
     def test_stale_worker_and_queued_next_cycle_explained(self):
         observed = datetime(2026, 11, 30, 18, 0, tzinfo=timezone.utc)
@@ -276,34 +261,35 @@ class WorkspaceKnowledgeTests(unittest.TestCase):
 
 
 class AssignmentDecisionTests(unittest.TestCase):
-    def test_assigned_order_explains_the_recorded_morning_zone_ranking(self):
+    def test_assigned_order_explains_the_recorded_zone_ranking(self):
         observed = datetime(2026, 11, 30, 15, 31, tzinfo=timezone.utc)  # 7:31 AM PST
         config = make_config(dispatch_mode='AUTO')
         order = make_order(status='ASSIGNED', version=8)
         maya, naqib = uuid4(), uuid4()
         record = lambda identity, name, score, extra, km, zone: {'driver_id': str(identity), 'driver_name': name, 'vehicle_name': 'Van',
             'score': score, 'reason': '', 'facts': ['Start estimated from parking address, not live GPS'],
-            'metrics': {'home_zone_match': zone, 'extra_minutes': extra, 'deadhead_km': km, 'position': 'PARKING', 'route_orders': 0}}
+            'metrics': {'zone_fit': zone, 'extra_minutes': extra, 'deadhead_km': km, 'position': 'PARKING', 'route_orders': 0}}
         decision = SimpleNamespace(mode='AUTO', status='ASSIGNED', order_version=8, created_at=observed - timedelta(minutes=91),
             ranked_by='AI', summary='Only home-zone candidate.', error_code=None, driver_id=maya, excluded=[],
-            candidates=[record(maya, 'Maya', 49.98, 47.9, 10.7, True), record(naqib, 'Naqib', 24.12, 22.8, 1.4, False)])
+            candidates=[record(maya, 'Maya', 49.98, 47.9, 10.7, 'RETURN_LOAD'), record(naqib, 'Naqib', 24.12, 22.8, 1.4, 'ONE')])
         with patch.object(diagnostics, '_assigning_decision', return_value=decision), \
              patch.object(diagnostics, '_order_problems', return_value=[]), \
              patch.object(diagnostics, '_recent_events', return_value=[]):
             report = diagnostics.diagnose_order(None, ACTOR, order, observed, config=config)
         view = report['assignment_decision']
         self.assertEqual(view['chosen_driver'], 'Maya')
-        self.assertIn('first drop-off', view['zone_basis'])  # saved before the pickup rule
+        self.assertIn('return load', view['ranking_rule'])
         first, second = view['ranking']
-        self.assertEqual((first['rank'], first['chosen'], first['morning_zone']), (1, True, 'parks in the morning zone'))
-        self.assertEqual((second['driver_name'], second['morning_zone'], second['score'], second['distance_to_pickup_km'], second['start_position']),
-            ('Naqib', 'parks outside the morning zone', 24.12, 1.4, 'vehicle parking address'))
-        decision.created_at = diagnostics.PICKUP_ZONE_SINCE
+        self.assertEqual((first['rank'], first['chosen'], first['zone_fit']), (1, True, 'return load home'))
+        self.assertEqual((second['driver_name'], second['zone_fit'], second['score'], second['distance_to_pickup_km'], second['start_position']),
+            ('Naqib', 'one of the order zones', 24.12, 1.4, 'vehicle parking address'))
+        # Decisions saved before zones applied all day keep their morning zone wording.
+        decision.candidates[0]['metrics'] = {'home_zone_match': True, 'extra_minutes': 47.9, 'deadhead_km': 10.7, 'position': 'PARKING', 'route_orders': 0}
         with patch.object(diagnostics, '_assigning_decision', return_value=decision), \
              patch.object(diagnostics, '_order_problems', return_value=[]), \
              patch.object(diagnostics, '_recent_events', return_value=[]):
-            later = diagnostics.diagnose_order(None, ACTOR, order, observed + timedelta(days=1), config=config)
-        self.assertEqual(later['assignment_decision']['zone_basis'], "the Order's first pickup")
+            older = diagnostics.diagnose_order(None, ACTOR, order, observed, config=config)
+        self.assertEqual(older['assignment_decision']['ranking'][0]['zone_fit'], 'parked in the morning zone')
 
 
 class NamedOrderTests(unittest.TestCase):

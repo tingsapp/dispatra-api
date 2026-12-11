@@ -20,7 +20,7 @@ REFERENCES = {'shipper_id': 'SHIPPER', 'billing_shipper_id': 'SHIPPER', 'assigne
 # Lists of references, such as a Shipper's ordered Rate Cards.
 LISTS = {'rate_card_ids': 'RATE_CARD'}
 ADDRESSES = {'warehouse', 'address', 'parking_address'}
-MOMENTS = {'scheduled_at', 'window_start', 'window_end', 'shift_start', 'shift_end', 'unavailable_from', 'unavailable_until'}
+MOMENTS = {'scheduled_at', 'window_start', 'window_end', 'unavailable_from', 'unavailable_until'}
 HIDDEN = {'id', 'version', 'pickup_id', 'delivery_id', 'latitude', 'longitude', 'logo_url', 'avatar_url', 'country'}
 # New records list only fields with a value; unset flags and zero counts are noise on the card.
 EMPTY = {None, 'No', '0'}

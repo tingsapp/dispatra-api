@@ -211,18 +211,12 @@ def test_equivalent_work_is_distributed_across_available_drivers(fleet):
     assert all(c['metrics']['worked_minutes']>=0 and c['metrics']['remaining_minutes']>0 for c in chosen)
 
 
-def test_expected_roster_reserves_tentatively_without_assigning_off_duty(fleet):
+def test_drivers_have_no_shift_and_older_clients_sending_one_are_accepted(fleet):
     w=fleet;client=w['client'];other=w['omar']
     body={k:other[k] for k in ('name','email','phone','address','vehicle_id')}
     body.update(shift_start=(now()+timedelta(minutes=20)).isoformat(),shift_end=(now()+timedelta(hours=8)).isoformat())
-    check(client.put(BASE+f'/drivers/{other["id"]}',json={'version':other['version'],'data':body},headers={'Idempotency-Key':str(uuid4())}))
-    for _ in range(4):new_order(w)
-    proposals=check(client.post(BASE+'/dispatch-plan'))
-    expected=[row for row in proposals if row['candidates'] and row['candidates'][0]['metrics']['awaiting_duty']]
-    assert expected
-    row=expected[0]
-    assert post(client,BASE+f'/dispatch-decisions/{row["id"]}/approve',{'version':row['version'],'driver_id':other['id']}).status_code==409
-    assert all(o['status']=='NEW' for o in check(client.get(BASE+'/orders')))
+    saved=check(client.put(BASE+f'/drivers/{other["id"]}',json={'version':other['version'],'data':body},headers={'Idempotency-Key':str(uuid4())}))
+    assert 'shift_start' not in saved and 'shift_end' not in saved
 
 
 def test_concurrent_live_insertions_keep_one_review_boundary(fleet):

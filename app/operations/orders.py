@@ -10,7 +10,7 @@ from .models import Catalog, Order, OrderStop, OrderItem, Issue, Driver, Route, 
 from .schemas import Booking, OrderView
 from .common import record, command, version, changed, company_lock, operational_shipper, settings, located
 from .pricing import quote, prepare_booking
-from .calendar import closed_reason
+from .calendar import outside_dispatch_hours
 from . import same_day
 from .identifiers import issue_number
 
@@ -28,12 +28,11 @@ def authorized_booking(actor, booking, prospect=False):
 
 
 def check_open_hours(db, actor, booking):
-    """Shippers book pickups only in company work hours; dispatchers and intake may schedule outside them. A Same-Day
-    pickup time is a suggestion, so only its day must be open."""
-    if actor.role != 'SHIPPER': return
-    flexible = booking.service_id in same_day.service_ids(db, actor.organization_id)
-    reason = closed_reason(settings(db, actor)[1], booking.scheduled_at, day_only=flexible)
-    if reason: raise HTTPException(422, f'{reason} Choose a pickup {"day" if flexible else "time"} when we are open.')
+    """Shippers book pickups any day, weekends and holidays included (the HOLIDAY_WEEKEND Accessorial bills them), from
+    06:00 to 19:00; dispatchers and intake may schedule outside them. A Same-Day pickup time is a suggestion, so any time fits."""
+    if actor.role != 'SHIPPER' or booking.service_id in same_day.service_ids(db, actor.organization_id): return
+    reason = outside_dispatch_hours(settings(db, actor)[1], booking.scheduled_at)
+    if reason: raise HTTPException(422, f'{reason} Choose a pickup time between 6:00 AM and 7:00 PM.')
 
 
 @contextmanager

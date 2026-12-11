@@ -6,11 +6,13 @@ from app.schemas import Input
 
 
 class CandidateMetrics(BaseModel):
-    awaiting_duty: bool = False
     zone: str | None = None
     zone_match: bool = False
-    home_zone_match: bool | None = Field(default=None,
-        description='Morning pass for a Zone Rate Card Order: whether the vehicle parks in the zone of its first pickup; null when the rule does not apply')
+    zone_fit: Literal['RETURN_LOAD', 'BOTH', 'ONE', 'NONE'] | None = Field(default=None,
+        description="The driver's zones (where the vehicle parks, where the driver is, the Route's remaining stops) against the Order's first pickup and drop-off zones, best first: RETURN_LOAD (the driver delivers in the pickup zone and the Order drops off where the vehicle parks), BOTH, ONE, NONE; null when the Order has no zone. Zones come from the Order's Zone Rate Card, else the company's default Zone Rate Card")
+    pickup_zone: str | None = Field(default=None, description="Name of the Order's first pickup zone")
+    dropoff_zones: list[str] = Field(default_factory=list, description="Names of the Order's drop-off zones")
+    late_minutes: float = Field(default=0, description='Lateness this Order adds to the Route when no on-time plan exists; drivers who arrive on time rank first')
     direction: str = 'UNKNOWN'
     heading_match: Literal['SAME', 'SIDEWAYS', 'OPPOSITE'] | None = Field(default=None,
         description="The driver's Route corridor (the pickup-to-drop-off direction of its first Order over 2 km, fixed as Orders join) against the Order's: SAME within 45 degrees, OPPOSITE from 135; null with no Route, a Route of short trips, or an Order under 2 km. Ranks SAME, then null, then SIDEWAYS, then OPPOSITE")

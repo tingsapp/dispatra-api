@@ -164,7 +164,7 @@ def _write_driver(organization_id, data, unit):
             vehicle_id = db.scalar(select(Vehicle.id).where(Vehicle.organization_id == organization_id, Vehicle.active.is_(True),
                 func.upper(func.btrim(Vehicle.data['unit_number'].astext)) == unit))
             if vehicle_id is None: raise Skip(f'Truck unit {unit} was not found in Dispatra')
-        # TMS-owned fields replace Dispatra's; shift, crew and qualifications stay as dispatchers set them.
+        # TMS-owned fields replace Dispatra's; crew and qualifications stay as dispatchers set them.
         kept = {key: value for key, value in (row.data if row else {}).items() if key in DriverData.model_fields}
         payload = DriverData.model_validate({**kept, **data, 'vehicle_id': vehicle_id})
         if row is None: return UUID(str(directory.save_driver(db, who, payload, key)['id'])), True

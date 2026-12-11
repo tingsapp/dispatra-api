@@ -1,6 +1,8 @@
-"""Dispatch geography is independent of commercial pricing zones."""
+"""Dispatch geography: distances, directions and dispatch zones. Zones come from Zone Rate Cards whatever the Order's
+pricing method, so distance, fixed and hourly Orders are dispatched by zone too."""
 import math
-from app.operations.calendar import day_bounds, opening
+from sqlalchemy import select
+from app.operations.models import RateCard
 from app.operations.pricing import matching_zones
 from app.operations.schemas import RateData
 
@@ -73,10 +75,17 @@ def alignment(driver_bearing, order, here):
     return 'SAME' if angle <= 45 and not behind else 'SIDEWAYS'
 
 
-def zone_card(order):
-    """The Order's frozen Zone Rate Card, whose zones also group stops for dispatch; None for other pricing methods."""
+def zone_card(order, company=None):
+    """The zones an Order is dispatched by: its frozen Zone Rate Card, else the company's dispatch zones (`company`)."""
     snapshot = ((order.pricing or {}).get('context') or {}).get('card')
-    return RateData.model_validate(snapshot) if snapshot and snapshot.get('method') == 'ZONE' else None
+    return RateData.model_validate(snapshot) if snapshot and snapshot.get('method') == 'ZONE' else company
+
+
+def company_zones(db, organization_id):
+    """The company's dispatch zones: its default active Zone Rate Card, else the first active one by code; None without one."""
+    row = db.scalar(select(RateCard).where(RateCard.organization_id == organization_id, RateCard.active.is_(True),
+        RateCard.data['method'].astext == 'ZONE').order_by(RateCard.is_default.desc(), RateCard.code).limit(1))
+    return RateData.model_validate(row.data) if row else None
 
 
 def near(address, points, card=None):
@@ -102,29 +111,30 @@ def delivery_zone(order):
     return next((zone(s['address']) for s in order.facts['stops'] if s['kind']=='DROPOFF'), None)
 
 
-class HomeZone:
-    """The Zone Rate Card zone of an Order's first pickup; vehicles whose parking address lies in it are home vehicles."""
-
-    def __init__(self, card, zone_id):
-        self.card, self.zone_id = card, zone_id
-        self.name = next(z.name for z in card.zones if z.id == zone_id)
-
-    def contains(self, address):
-        return matching_zones(self.card, (address or {}).get('postal_code')) == {self.zone_id}
+def zone_id(card, address):
+    """The one card zone holding `address` by postal code, or None (no card, no match, or an ambiguous one)."""
+    ids = matching_zones(card, (address or {}).get('postal_code')) if card else set()
+    return next(iter(ids)) if len(ids) == 1 else None
 
 
-def morning_zone(order, config, at):
-    """The HomeZone whose vehicles take this Order first, or None when the rule does not apply.
+# Zone fit of a driver for an Order, best first. A RETURN_LOAD driver delivers in the Order's pickup zone and the Order
+# drops off in the zone the vehicle parks in, so the driver does not come back empty.
+ZONE_FITS = ('RETURN_LOAD', 'BOTH', 'ONE', 'NONE')
 
-    The morning pass is today's pickups (or overdue ones) booked before today's opening time and priced with a
-    Zone Rate Card; Orders booked after opening or priced by distance, fixed amount or hour are dispatched by
-    location, capacity and workload alone. The Order's frozen pricing card and its first pickup decide the zone; a
-    pickup outside every card zone has none.
-    """
-    if order.created_at >= opening(config, at) or order.scheduled_at >= day_bounds(config, at)[1]: return None
-    snapshot = ((order.pricing or {}).get('context') or {}).get('card')
-    if not snapshot or snapshot.get('method') != 'ZONE': return None
-    card = RateData.model_validate(snapshot)
-    pickup = next((s['address'] for s in order.facts['stops'] if s['kind'] == 'PICKUP'), {})
-    ids = matching_zones(card, pickup.get('postal_code'))
-    return HomeZone(card, ids.pop()) if len(ids) == 1 else None
+
+def zone_fit(card, order, parking, position, route_stops):
+    """(fit, pickup zone name, drop-off zone names) of one driver: their zones are where the vehicle parks, where the
+    driver is, and the remaining stops of their Route; the Order's are its first pickup and every drop-off. The fit is None
+    when the Order has no zone."""
+    names = {z.id: z.name for z in card.zones} if card else {}
+    pickup = zone_id(card, first_pickup(order))
+    drops = {z for s in order.facts['stops'] if s['kind'] == 'DROPOFF' and (z := zone_id(card, s['address']))}
+    if pickup is None and not drops: return None, None, []
+    home = zone_id(card, parking)
+    delivering = {zone_id(card, s['address']) for s in route_stops if s['kind'] == 'DROPOFF'} - {None}
+    mine = ({home, zone_id(card, position)} | {zone_id(card, s['address']) for s in route_stops}) - {None}
+    if pickup in delivering and home and drops == {home}: fit = 'RETURN_LOAD'
+    elif pickup in mine and drops and drops <= mine: fit = 'BOTH'
+    elif pickup in mine or drops & mine: fit = 'ONE'
+    else: fit = 'NONE'
+    return fit, names.get(pickup), sorted(names[z] for z in drops)

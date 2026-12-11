@@ -1,11 +1,11 @@
 """Authoritative operational diagnostics for the dispatcher chat assistant.
 
-Surfaces every reason an Order is unassigned, delayed, or blocked — including company work hours/holidays,
+Surfaces every reason an Order is unassigned, delayed, or blocked — including the fixed 06:00–19:00 AUTO dispatch hours,
 scheduled-day gating, pricing/quote/window blockers, recorded DispatchDecision outcomes (road-verified refusals,
-morning duty holds, retry cooldown), Dispatch worker health, live candidate checks, route custody/GPS state,
+retry cooldown), Dispatch worker health, live candidate checks, route custody/GPS state,
 open reported issues, Order Watch incidents + driver replies, Needs Attention flags, and recent order events.
 """
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -13,13 +13,13 @@ from sqlalchemy import select
 from app.agents.activity import LABELS as EVENT_LABELS, _agent_projection
 from app.agents.models import AgentLog, AgentRun
 from app.dispatch.candidates import blocker, evaluate
-from app.dispatch.geography import morning_zone
+from app.dispatch.geography import company_zones, zone_card, zone_fit
 from app.dispatch.models import DispatchDecision
 from app.dispatch.service import RETRY as DISPATCH_RETRY, resource_changed
 from app.events.models import Event
 from app.models import Organization
 from app.operations import same_day
-from app.operations.calendar import DAY_NAMES, closed_reason, day_bounds
+from app.operations.calendar import DISPATCH_HOURS, day_bounds, next_dispatch_start, outside_dispatch_hours
 from app.operations.models import Driver, DutySession, Evidence, Issue, Location, Order, OrderStop, Route, RouteStop, Settings, Vehicle
 from app.operations.schemas import SettingsData
 from app.order_watch.models import Incident, Question
@@ -27,7 +27,6 @@ from app.order_watch.models import Incident, Question
 WORKER_STALE = timedelta(minutes=3)
 WORKER_ERROR_WINDOW = timedelta(minutes=30)
 GPS_FRESH = timedelta(minutes=2)
-AWAITING_DUTY_MARKER = 'Morning allocation is waiting for the scheduled driver to confirm On Duty.'
 BATCH_LIMIT = 5
 BATCH_CANDIDATE_LIMIT = 3
 
@@ -60,37 +59,6 @@ def _format_hhmm(value: str) -> str:
     if value == '24:00': return '12:00 AM'
     hour, minute = map(int, value.split(':'))
     return f'{hour % 12 or 12}:{minute:02d} {"AM" if hour < 12 else "PM"}'
-
-
-def today_hours_label(config: SettingsData | None, at: datetime) -> str | None:
-    if config is None: return None
-    local = at.astimezone(config_zone(config))
-    holiday = next((h for h in config.holidays if h.date == local.date()), None)
-    if holiday: return f'Closed ({holiday.name})'
-    day = config.work_hours[local.weekday()]
-    if not day.open: return f'Closed on {DAY_NAMES[day.day]}s'
-    end = '24:00' if day.end == '23:59' else day.end
-    return f'{_format_hhmm(day.start)}–{_format_hhmm(end)}'
-
-
-def next_opening(config: SettingsData | None, at: datetime) -> datetime | None:
-    """Next company-local opening timestamp after `at` when closed, searching up to 14 days."""
-    if config is None: return None
-    zone = config_zone(config)
-    local = at.astimezone(zone)
-    holidays = {h.date for h in config.holidays}
-    for offset in range(15):
-        day_date = local.date() + timedelta(days=offset)
-        if day_date in holidays: continue
-        day = config.work_hours[day_date.weekday()]
-        if not day.open: continue
-        sh, sm = map(int, day.start.split(':'))
-        candidate = datetime.combine(day_date, time(sh, sm), zone)
-        if offset == 0:
-            if local < candidate: return candidate
-            continue
-        return candidate
-    return None
 
 
 def worker_health(db, org, observed: datetime) -> dict:
@@ -131,8 +99,8 @@ def company_dispatch_status(db, org, observed: datetime, config: SettingsData | 
             org_row = db.get(Organization, org)
             if org_row is not None: company_active = bool(org_row.active)
         except Exception: pass
-    closed = closed_reason(config, observed) if config is not None else None
-    opens = next_opening(config, observed) if closed is not None else None
+    closed = outside_dispatch_hours(config, observed) if config is not None else None
+    opens = next_dispatch_start(config, observed) if closed is not None else None
     worker = worker_health(db, org, observed)
     err = worker.get('recent_company_error')
     return {
@@ -142,7 +110,7 @@ def company_dispatch_status(db, org, observed: datetime, config: SettingsData | 
         'local_time': format_local(observed, zone),
         'company_open': closed is None,
         'closed_reason': closed,
-        'today_hours': today_hours_label(config, observed),
+        'today_hours': DISPATCH_HOURS,
         'next_open_at': format_local(opens, zone) if opens else None,
         'worker': {
             'status': worker['status'],
@@ -195,28 +163,34 @@ def _decision_view(row: DispatchDecision, order_version: int, zone: ZoneInfo) ->
         'at': format_local(row.created_at, zone), 'ranked_by': row.ranked_by, 'chosen_driver': chosen,
         'summary': row.summary or '', 'error_code': row.error_code, 'excluded': excluded,
         'ranking_rule': RANKING_RULE, 'ranking': [_ranked_candidate(c, index, row) for index, c in enumerate((row.candidates or [])[:6], 1)],
-        'zone_basis': "the Order's first pickup" if row.created_at >= PICKUP_ZONE_SINCE
-            else "the Order's first drop-off (rule in force before 2026-12-01; morning zones now come from the first pickup)",
     }
 
 
-# Decisions saved before this release used the first drop-off's zone; later ones use the first pickup's.
-PICKUP_ZONE_SINCE = datetime(2026, 12, 1, 2, 19, tzinfo=timezone.utc)
-RANKING_RULE = ('Recorded order, first wins: (1) morning zone pass only - a vehicle parked in the Order\'s morning zone '
-    '(see zone_basis) ranks ahead of every vehicle parked outside it, however far; (2) within the same zone tier, joining an existing route '
-    'that adds no more time than a new route; (3) lowest score (added driving including the trip to the pickup, wait time, '
-    'delivery-area grouping, workload, vehicle type fit). Start positions use live GPS under 2 minutes old, otherwise the '
-    'vehicle parking address.')
+RANKING_RULE = ('Recorded order, first wins, the same all day: (1) drivers who arrive within every time window before any '
+    'who would arrive late (late ones only when no one is on time, least late first); (2) zone fit - a return load (the driver '
+    'delivers in the Order\'s pickup zone and the Order drops off where the vehicle parks), then both the pickup and drop-off '
+    'zones among the driver\'s zones (where the vehicle parks, where the driver is, the Route\'s stops), then one of them, '
+    'then neither; (3) a Route heading the Order\'s way, then no Route, then Routes heading across or away; (4) joining an '
+    'existing route that adds no more time than a new route; (5) lowest score (added driving including the trip to the pickup, '
+    'wait time, delivery-area grouping, workload, vehicle type fit). Zones come from the Order\'s Zone Rate Card, else the '
+    'company\'s default Zone Rate Card, for every pricing method. Start positions use live GPS under 2 minutes old, otherwise '
+    'the vehicle parking address. Decisions saved before 2026-12-11 ranked a morning zone by parking address only.')
+
+
+ZONE_FIT_TEXT = {'RETURN_LOAD': 'return load home', 'BOTH': 'pickup and drop-off zones', 'ONE': 'one of the order zones',
+    'NONE': 'outside the order zones'}
 
 
 def _ranked_candidate(candidate: dict, rank: int, row: DispatchDecision) -> dict:
     """One recorded candidate with the facts that decided its place; no addresses or contact details."""
     metrics = candidate.get('metrics') or {}
     zone_match = metrics.get('home_zone_match')
+    zone = ZONE_FIT_TEXT.get(metrics.get('zone_fit')) or (None if zone_match is None else
+        'parked in the morning zone' if zone_match else 'parked outside the morning zone')
     return {
         'rank': rank, 'driver_name': candidate.get('driver_name'), 'vehicle_name': candidate.get('vehicle_name'),
         'chosen': bool(row.driver_id) and candidate.get('driver_id') == str(row.driver_id),
-        'morning_zone': None if zone_match is None else 'parks in the morning zone' if zone_match else 'parks outside the morning zone',
+        'zone_fit': zone, 'late_minutes': metrics.get('late_minutes') or 0,
         'score': candidate.get('score'), 'added_driving_minutes': metrics.get('extra_minutes'),
         'distance_to_pickup_km': metrics.get('deadhead_km'),
         'start_position': {'GPS': 'live GPS', 'PARKING': 'vehicle parking address'}.get(metrics.get('position'), metrics.get('position')),
@@ -334,9 +308,9 @@ def _unassigned_gate_reasons(order, observed: datetime, config: SettingsData | N
         reasons.append('Auto dispatch is off (dispatch mode is set to Manual). Orders wait for manual assignment.')
     else:
         if not company_status['company_open']:
-            msg = f'Auto dispatch is paused because the company is closed right now ({company_status["closed_reason"]} Current company time is {company_status["local_time"]}).'
+            msg = f'Auto dispatch is paused outside its fixed hours ({company_status["closed_reason"]} Current company time is {company_status["local_time"]}).'
             if company_status['next_open_at']:
-                msg += f' It will resume when the company opens at {company_status["next_open_at"]}.'
+                msg += f' It resumes at {company_status["next_open_at"]}.'
             reasons.append(msg)
         if config is not None and getattr(order, 'scheduled_at', None) is not None:
             _, end_of_today = day_bounds(config, observed)
@@ -355,13 +329,10 @@ def _decision_and_worker_reasons(db, org, order, observed: datetime, config: Set
     if auto_for_ver is not None:
         if auto_for_ver.status == 'NO_CANDIDATE':
             excluded_list = auto_for_ver.excluded or []
-            if any(item.get('reason') == AWAITING_DUTY_MARKER for item in excluded_list):
-                reasons.append('Morning roster allocation is waiting for the scheduled driver to confirm On Duty.')
-            else:
-                reasons.append(
-                    f'Auto dispatch checked this order at {format_local(auto_for_ver.created_at, zone)} with road-verified routing '
-                    f'and found no eligible driver ({len(excluded_list)} driver check(s) failed).'
-                )
+            reasons.append(
+                f'Auto dispatch checked this order at {format_local(auto_for_ver.created_at, zone)} with road-verified routing '
+                f'and found no eligible driver, even arriving late ({len(excluded_list)} driver check(s) failed).'
+            )
             if observed - auto_for_ver.created_at < DISPATCH_RETRY:
                 if not (db is not None and resource_changed(db, org, auto_for_ver.created_at)):
                     retry_until = format_time_short(auto_for_ver.created_at + DISPATCH_RETRY, zone)
@@ -523,10 +494,10 @@ def diagnose_order(db, actor, order, observed: datetime, *, config: SettingsData
         db.scalar(select(Driver.name).where(Driver.organization_id == org, Driver.id == facts['preferred_driver_id']))
         if db is not None and facts.get('preferred_driver_id') else None
     )
-    home = None
-    if config is not None and order.status == 'NEW':
-        try: home = morning_zone(order, config, observed)
-        except Exception: home = None
+    pickup_zone, dropoff_zones = None, []
+    if db is not None and order.status == 'NEW':
+        try: _, pickup_zone, dropoff_zones = zone_fit(zone_card(order, company_zones(db, org)), order, None, None, [])
+        except Exception: pass
 
     cargo, price_info = _order_cargo_and_pricing(order, observed, zone)
     report = {
@@ -542,7 +513,7 @@ def diagnose_order(db, actor, order, observed: datetime, *, config: SettingsData
             'standing_driver': standing.get('name') if isinstance(standing, dict) else None,
             'preferred_driver': preferred_name, 'load_size': facts.get('load_size'),
             'dangerous_goods': any(item.get('dangerous_goods') for item in facts.get('items', ())),
-            'morning_zone': home.name if home is not None else None,
+            'pickup_zone': pickup_zone, 'dropoff_zones': dropoff_zones,
         },
         'problems': _order_problems(db, org, order, zone, observed),
         'recent_events': _recent_events(db, org, order.id, zone),

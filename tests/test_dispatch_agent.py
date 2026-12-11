@@ -199,29 +199,29 @@ ZONE_CARD = RateData(name='Zones', method='ZONE', zones=[{'id': 'c', 'name': 'Ce
     {'id': 'n', 'name': 'North', 'postal_codes': ['V7L']}], weight_bands=[{'from_kg': 0, 'to_kg': 99, 'prices': {'c': 20, 'n': 30}}]).model_dump(mode='json')
 
 
-def booked_yesterday(order, card=None):
-    """Move the booking before today's opening; `card` replaces the frozen pricing card (a Zone Rate Card)."""
+def frozen_card(order, card):
+    """Replace the Order's frozen pricing card (a Zone Rate Card)."""
     with owner_engine.begin() as db:
-        db.execute(text("UPDATE orders SET created_at=created_at-interval '1 day' WHERE id=:id"), {'id': order['id']})
-        if card: db.execute(text("UPDATE orders SET pricing=jsonb_set(pricing, '{context,card}', CAST(:card AS jsonb)) WHERE id=:id"),
+        db.execute(text("UPDATE orders SET pricing=jsonb_set(pricing, '{context,card}', CAST(:card AS jsonb)) WHERE id=:id"),
             {'id': order['id'], 'card': json.dumps(card)})
 
 
-def test_morning_zone_priced_orders_prefer_vehicles_parked_in_the_pickup_zone(fleet):
+def test_zones_rank_drivers_all_day_by_pickup_and_drop_off(fleet):
     w = fleet; client = w['client']
-    central = new_order(w); booked_yesterday(central, ZONE_CARD)
+    central = new_order(w); frozen_card(central, ZONE_CARD)
     payload = booking(w['shipper']['id'], w['service'], w['type_id'])
     payload['stops'][0]['address'] = address(city='North Vancouver', postal='V7L 1A1', lat=49.32, lng=-123.07)
-    north = check(post(client, BASE + '/orders', payload), 201); booked_yesterday(north, ZONE_CARD)
-    # Dana's van parks in V5Y: home zone for the Central pickup, fallback only for the North pickup even though it delivers to Central.
+    north = check(post(client, BASE + '/orders', payload), 201); frozen_card(north, ZONE_CARD)
+    # Dana's van parks in V5Y (Central): both zones of a Central → Central Order, one of a North → Central Order.
     first = check(suggest(client, central))['candidates'][0]
-    assert first['metrics']['home_zone_match'] is True and 'Vehicle parks in the pickup zone Central' in first['facts'][0]
-    fallback = check(suggest(client, north))['candidates'][0]
-    assert fallback['driver_id'] == w['driver']['id'] and fallback['metrics']['home_zone_match'] is False
-    fixed = new_order(w); booked_yesterday(fixed)  # Fixed-price card: distance rules only
-    assert check(suggest(client, fixed))['candidates'][0]['metrics']['home_zone_match'] is None
-    later = new_order(w)  # booked after opening: distance rules only
-    assert check(suggest(client, later))['candidates'][0]['metrics']['home_zone_match'] is None
+    assert first['metrics']['zone_fit'] == 'BOTH' and (first['metrics']['pickup_zone'], first['metrics']['dropoff_zones']) == ('Central', ['Central'])
+    assert any('Pickup and drop-off zones are the driver’s zones' in fact for fact in first['facts'])
+    other = next(c for c in check(suggest(client, north))['candidates'] if c['driver_id'] == w['driver']['id'])
+    assert other['metrics']['zone_fit'] == 'ONE' and other['metrics']['pickup_zone'] == 'North'
+    # A fixed-price Order has zones only through the company's Zone Rate Card.
+    with owner_engine.begin() as db: db.execute(text("UPDATE rate_cards SET active=false WHERE data->>'method'='ZONE'"))
+    fixed = new_order(w)
+    assert check(suggest(client, fixed))['candidates'][0]['metrics']['zone_fit'] is None
 
 
 def test_dispatch_mode_values_and_access(fleet):
@@ -292,25 +292,21 @@ def test_recorded_gps_and_shipper_restriction_reasons_are_not_replaced_by_capaci
     assert no_candidate_summary([]) == 'No active drivers.'
 
 
-def test_passed_drop_off_deadline_is_one_clear_order_reason(fleet):
+def test_passed_drop_off_deadline_is_still_dispatched_late(fleet):
     w = fleet; client = w['client']; mode(client, 'AUTO')
     late = new_order(w, service_id=timed_service(w))
     same_day = new_order(w)
     with owner_engine.begin() as db:
-        # Picked up this morning, due an hour ago: no driver can make it any more.
+        # Picked up this morning, due an hour ago: no driver can make it on time any more.
         db.execute(text("""UPDATE orders SET scheduled_at=now()-interval '5 hours', facts=jsonb_set(jsonb_set(facts, '{stops,0,window_start}',
             to_jsonb(to_char((now()-interval '5 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"'))), '{stops,1,window_end}',
             to_jsonb(to_char((now()-interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"'))) WHERE id IN (:id, :same_day)"""),
             {'id': late['id'], 'same_day': same_day['id']})
-    refused = suggest(client, late)
-    assert refused.status_code == 409 and 'Drop-off deadline' in refused.json()['error']['message']
-    assert 'has already passed' in refused.json()['error']['message'] and 'Change the drop-off time' in refused.json()['error']['message']
-    current = check(client.get(BASE + f'/orders/{late["id"]}'))
-    manual = post(client, BASE + f'/orders/{late["id"]}/assign', dict(version=current['version'], driver_id=w['driver']['id'],
-        vehicle_id=w['vehicle']['id'], planned_at=service.now().isoformat()))
-    assert manual.status_code == 409 and 'Drop-off deadline' in manual.json()['error']['message']
+    # Assigning beats waiting: the driver is offered late, and Needs Attention flags the missed deadline.
+    first = check(suggest(client, late))['candidates'][0]
+    assert first['metrics']['late_minutes'] > 0 and 'min late' in first['facts'][0]
+    assert any(item['order_id'] == late['id'] and item['kind'] == 'AT_RISK' for item in check(client.get(BASE + '/monitor'))['needs_attention'])
     [organization_id] = service.auto_companies()
-    assert late['id'] not in {str(identity) for identity in service.due(organization_id)}
-    # The same passed times on Same-Day are only suggestions: the Order is still dispatched.
-    assert same_day['id'] in {str(identity) for identity in service.due(organization_id)}
-    assert 'deadline' not in suggest(client, same_day).text.lower()
+    assert {late['id'], same_day['id']} <= {str(identity) for identity in service.due(organization_id)}
+    # The same passed times on Same-Day are only suggestions: never late.
+    assert check(suggest(client, same_day))['candidates'][0]['metrics']['late_minutes'] == 0

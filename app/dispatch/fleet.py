@@ -10,12 +10,12 @@ def plan(db, actor, orders):
     pending = []
     for order in orders:
         if blocker(order): continue
-        candidates, excluded = evaluate(db, actor, order, road=False, include_expected=True)
+        candidates, excluded = evaluate(db, actor, order, road=False)
         pending.append((len(candidates), order, candidates, excluded))
     pending.sort(key=lambda row:(row[0], min((s.get('window_end') or '9999' for s in row[1].facts['stops'] if s['kind']=='DROPOFF'),default='9999'),
         delivery_zone(row[1]) or '',row[1].scheduled_at,str(row[1].id)))
     for _, order, _, _ in pending:
-        candidates, excluded = evaluate(db, actor, order, allocations, road=False, include_expected=True)
+        candidates, excluded = evaluate(db, actor, order, allocations, road=False)
         if candidates: allocations[candidates[0]['driver_id']].append(order)
         result.append((order,candidates,excluded))
     return result

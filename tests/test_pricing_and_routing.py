@@ -116,6 +116,8 @@ def test_holiday_weekend_accessorial_follows_delivery_day(monkeypatch):
     assert priced('2026-12-24T18:00:00Z', delivery_start='2026-12-25T18:00:00Z') == charged
     # 2026-11-21 05:00 UTC is still Friday evening in Vancouver.
     assert priced('2026-11-20T18:00:00Z', delivery_start='2026-11-21T05:00:00Z') == []
+    # A Saturday pickup is weekend work too, even when it is delivered on Monday.
+    assert priced('2026-11-21T18:00:00Z', delivery_start='2026-11-23T18:00:00Z') == charged
 
 def test_route_intermediate_load_precedence_and_unknown_coordinates():
     first=booking(uuid4(),uuid4(),uuid4());second=booking(uuid4(),uuid4(),uuid4())

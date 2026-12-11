@@ -298,7 +298,7 @@ def save_vehicle(db, actor, data, key, identity=None):
         if identity and 'parking_address' not in payload.model_fields_set:
             values['parking_address'] = row.data.get('parking_address')
         elif payload.parking_address is None:
-            raise HTTPException(422, 'Vehicle parking address is required.')
+            raise HTTPException(422, 'Start and return address is required.')
         elif payload.parking_address.latitude is None:
             from app.intake.geocode import verify
             located = verify(payload.parking_address.text, payload.parking_address.postal_code)

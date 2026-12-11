@@ -65,8 +65,8 @@ def confirmed_load(completed, items):
 
 def plan(db, actor, route, orders, driver, vehicle, *, road=True):
     from .dispatch import validate_candidate
-    # The original start is retained for shift eligibility; remaining work ends at the original work limit.
-    shift_end = validate_candidate(db, actor, orders, driver, vehicle, max(route.started_at,route.planned_at))
+    # Remaining work ends at the original work limit.
+    validate_candidate(db, actor, orders, driver, vehicle)
     completed, pending, load, points = state(db, actor, route, orders, driver)
     done = {str(v.stop_id) for v in completed}
     stops = []
@@ -104,13 +104,12 @@ def plan(db, actor, route, orders, driver, vehicle, *, road=True):
             vehicle=vehicle_data(db, actor.organization_id, vehicle), departure=start, hazardous=any(i['dangerous_goods'] for o in orders for i in o.facts['items']))
         if table is not None: origins = {s['id']: table.get(('__driver__', s['id'])) for s in stops}
     deadline = route.started_at + timedelta(minutes=driver.data['maximum_work_minutes'])
-    if shift_end: deadline = min(deadline, shift_end)
     if vehicle.data.get('maximum_stops') and len(stops)+len(completed) > vehicle.data['maximum_stops']:
         raise HTTPException(409, 'Route exceeds vehicle Maximum stops.')
     items = [i for o in orders for i in o.facts['items'] if i['delivery_id'] not in done]
     replan = lambda travel_table, minutes: optimize(stops, items, vehicle.data, start, deadline, driver.data['maximum_work_minutes'], travel_table,
         initial_load=load, visited=done, first_stop=first['id'] if pending[0].arrived_at else None,
-        origin=origin, origin_minutes=minutes)
+        origin=origin, origin_minutes=minutes, allow_late=True)
     result = replan(table, origins)
     if table is not None:
         from .travel import confirm

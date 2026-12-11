@@ -363,7 +363,7 @@ def _iso_local(value, zone: ZoneInfo) -> str | None:
 
 
 def diagnose_driver(db, org, driver, observed: datetime, zone: ZoneInfo) -> dict:
-    """Full operational picture for one Driver: shift, capabilities, duty/GPS/app health, vehicle specs, and route stops."""
+    """Full operational picture for one Driver: capabilities, duty/GPS/app health, vehicle specs, and route stops."""
     data = driver.data or {}
     duty = db.scalar(select(DutySession).where(
         DutySession.organization_id == org, DutySession.driver_id == driver.id, DutySession.ended_at.is_(None)).limit(1)) if db is not None else None
@@ -414,7 +414,6 @@ def diagnose_driver(db, org, driver, observed: datetime, zone: ZoneInfo) -> dict
     return {
         'name': driver.name, 'number': driver.number, 'active': bool(driver.active), 'service_city': driver.service_city,
         'on_duty': duty is not None, 'duty_started_at': format_local(duty.started_at, zone) if duty else None,
-        'shift_start': _iso_local(data.get('shift_start'), zone), 'shift_end': _iso_local(data.get('shift_end'), zone),
         'maximum_work_minutes': data.get('maximum_work_minutes'), 'crew_size': data.get('crew_size', 1),
         'qualifications': list(data.get('qualifications') or []),
         'load_sizes': list(data.get('load_sizes') or ['FTL', 'LTL', 'SMALL_PARCEL']),

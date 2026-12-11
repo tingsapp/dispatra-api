@@ -37,9 +37,8 @@ def test_rebuild_keeps_a_future_start():
 
 
 def test_candidate_start_on_a_stale_planned_route_is_now():
-    driver = SimpleNamespace(data={})
     order = SimpleNamespace(scheduled_at=STALE)
     with patch.object(candidates, 'now', return_value=NOW):
-        assert candidates.planned_start(order, driver, SimpleNamespace(id=uuid4(), status='PLANNED', planned_at=STALE)) == NOW
+        assert candidates.planned_start(order, SimpleNamespace(id=uuid4(), status='PLANNED', planned_at=STALE)) == NOW
         live = SimpleNamespace(id=uuid4(), status='IN_PROGRESS', planned_at=STALE)
-        assert candidates.planned_start(order, driver, live) == STALE
+        assert candidates.planned_start(order, live) == STALE

@@ -26,10 +26,10 @@ def test_large_route_detour_does_not_gain_consolidation_priority():
     assert ordered([merge,idle])[0] is idle
 
 
-def test_expected_driver_does_not_displace_confirmed_consolidation():
-    expected=candidate('expected',0,0,1,awaiting_duty=True)
-    merge=candidate('merge',1,30,1)
-    assert ordered([expected,merge])[0] is merge
+def test_late_consolidation_does_not_displace_an_on_time_driver():
+    late=candidate('late',0,0,1,late_minutes=12)
+    idle=candidate('idle',30,40)
+    assert ordered([late,idle])[0] is idle
 
 
 def test_ai_cannot_override_consolidation(monkeypatch):

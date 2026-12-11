@@ -133,20 +133,22 @@ class PrepareTests(unittest.TestCase):
         self.assertIn('Drop-off deadline', problem)
         self.assertIn('earlier than the scheduled pickup', problem)
 
-    def test_passed_deadline_blocks_dispatch_with_a_local_time(self):
+    def test_passed_deadline_is_dispatched_late_and_explained(self):
         from zoneinfo import ZoneInfo
         from app.dispatch.candidates import blocker
+        from app.assistant.search import stop_window_problem
         observed = now()
         order = SimpleNamespace(status='NEW', number='DTO-8371', scheduled_at=observed - timedelta(hours=9),
             pricing={'status': 'PRICED', 'expires_at': (observed + timedelta(days=7)).isoformat()},
             facts={'stops': [{'kind': 'PICKUP', 'window_end': None}, {'kind': 'DROPOFF', 'window_end': (observed - timedelta(hours=4)).isoformat()}]})
-        reason = blocker(order, ZoneInfo('America/Vancouver'))
-        self.assertIn('Drop-off deadline', reason)
-        self.assertIn('has already passed', reason)
-        self.assertRegex(reason, r'\d:\d\d [AP]M [A-Z]{3,4}\)')
-        self.assertIsNone(blocker(order))  # without the company zone only commercial checks run
-        order.facts['stops'][1]['window_end'] = (observed + timedelta(hours=1)).isoformat()
+        # A passed deadline no longer blocks: assigning late beats leaving the order waiting.
         self.assertIsNone(blocker(order, ZoneInfo('America/Vancouver')))
+        reason = stop_window_problem(order, ZoneInfo('America/Vancouver'), observed)
+        self.assertIn('Drop-off deadline', reason)
+        self.assertIn('will arrive late', reason)
+        self.assertRegex(reason, r'\d:\d\d [AP]M [A-Z]{3,4}\)')
+        order.facts['stops'][1]['window_end'] = (observed + timedelta(hours=1)).isoformat()
+        self.assertIsNone(stop_window_problem(order, ZoneInfo('America/Vancouver'), observed))
 
 
 class MovableTests(unittest.TestCase):

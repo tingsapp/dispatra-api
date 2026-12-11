@@ -27,9 +27,15 @@ def fits_item(item, vehicle):
     return any(all(a <= b for a,b in zip(rotation,bay)) for rotation in permutations(dims))
 
 
-def optimize(stops, items, vehicle, start, end, max_work_minutes, travel_table=None, *,
-             initial_load=None, visited=(), first_stop=None, origin=None, origin_minutes=None):
-    """Bounded search finds the shortest estimated feasible sequence among explored paths."""
+# Each minute late at a stop weighs like this many minutes of driving, so a late plan keeps lateness as small as it can.
+LATE_WEIGHT = 10
+
+
+def optimize(stops, items, vehicle, start, deadline, max_work_minutes, travel_table=None, *,
+             initial_load=None, visited=(), first_stop=None, origin=None, origin_minutes=None, allow_late=False):
+    """Bounded search finds the shortest estimated feasible sequence among explored paths. `deadline` (optional) caps
+    the work further than `max_work_minutes`. With `allow_late`, when no sequence meets every time window, the one with
+    the least weighted lateness is returned instead; capacity, precedence, Maximum stops and work time stay hard."""
     stop_map = {s['id']: s for s in stops}
     if vehicle.get('maximum_stops') and len(stops) > vehicle['maximum_stops']:
         raise HTTPException(409, 'Route exceeds vehicle Maximum stops.')
@@ -39,20 +45,19 @@ def optimize(stops, items, vehicle, start, end, max_work_minutes, travel_table=N
     capacities = (Decimal(str(vehicle['payload_kg'])), Decimal(str(vehicle['volume_m3'])), Decimal(vehicle.get('pallet_capacity', 0)))
     pickup_items = {s['id']: [i for i in items if i['pickup_id'] == s['id']] for s in stops}
     delivery_items = {s['id']: [i for i in items if i['delivery_id'] == s['id']] for s in stops}
-    deadlines = [start + timedelta(minutes=max_work_minutes)]
-    if end: deadlines.append(end)
-    deadline = min(deadlines)
+    limit = min(filter(None, (start + timedelta(minutes=max_work_minutes), deadline)))
     best = None
-    best_score = float('inf')
+    best_score = best_travel = float('inf')
     explored = 0
     budget = 15000
+    late_ok = False
 
-    def visit(path, remaining, clock, load, score, schedule):
-        nonlocal best, best_score, explored
+    def visit(path, remaining, clock, load, score, schedule, travel=0):
+        nonlocal best, best_score, best_travel, explored
         explored += 1
         if explored > budget or score >= best_score: return
         if not remaining:
-            best, best_score = list(schedule), score
+            best, best_score, best_travel = list(schedule), score, travel
             return
         candidates = []
         for identity in remaining:
@@ -63,9 +68,10 @@ def optimize(stops, items, vehicle, start, end, max_work_minutes, travel_table=N
             if duration is None: continue
             arrival = clock + timedelta(minutes=duration)
             if stop.get('window_start'): arrival = max(arrival, datetime.fromisoformat(stop['window_start']))
-            if stop.get('window_end') and arrival > datetime.fromisoformat(stop['window_end']): continue
+            late = max(0.0, (arrival - datetime.fromisoformat(stop['window_end'])).total_seconds() / 60) if stop.get('window_end') else 0.0
+            if late and not late_ok: continue
             finish = arrival + timedelta(minutes=stop.get('service_minutes', 0))
-            if finish > deadline: continue
+            if finish > limit: continue
             next_load = list(load)
             for sign, cargo in [(1,pickup_items[identity]),(-1,delivery_items[identity])]:
                 for item in cargo:
@@ -74,14 +80,18 @@ def optimize(stops, items, vehicle, start, end, max_work_minutes, travel_table=N
                     next_load[1] += sign * q * Decimal(str(item['length_cm'])) * Decimal(str(item['width_cm'])) * Decimal(str(item['height_cm'])) / 1000000
                     next_load[2] += sign * q * Decimal(item.get('pallets', 0))
             if any(value < 0 or value > capacity for value,capacity in zip(next_load,capacities)): continue
-            candidates.append((duration, identity, arrival, finish, next_load))
-        for duration, identity, arrival, finish, next_load in sorted(candidates, key=lambda value: (value[0],value[1])):
-            visit(path + [identity], remaining - {identity}, finish, next_load, score + duration,
-                schedule + [{'stop_id': identity, 'planned_at': arrival.isoformat(), 'load_kg': str(next_load[0]), 'volume_m3': str(next_load[1]), 'pallets': str(next_load[2])}])
+            candidates.append((duration + late * LATE_WEIGHT, duration, identity, arrival, finish, next_load, late))
+        for cost, duration, identity, arrival, finish, next_load, late in sorted(candidates, key=lambda value: (value[0],value[2])):
+            visit(path + [identity], remaining - {identity}, finish, next_load, score + cost,
+                schedule + [{'stop_id': identity, 'planned_at': arrival.isoformat(), 'load_kg': str(next_load[0]), 'volume_m3': str(next_load[1]), 'pallets': str(next_load[2]),
+                    **({'late_minutes': round(late, 1)} if late else {})}], travel + duration)
     load = [Decimal(str(v)) for v in initial_load] if initial_load is not None else [Decimal(0)]*3
     if any(value < 0 or value > capacity for value, capacity in zip(load, capacities)):
         raise HTTPException(409, 'Confirmed cargo exceeds vehicle capacity.')
     visit([], set(stop_map), start, load, 0, [])
-    if best is None: raise HTTPException(409, 'No route fits the capacity, time windows and shift.')
-    return {'stops': best, 'travel_minutes': round(best_score,2), 'travel_basis': 'GOOGLE_ROADS_NO_TRAFFIC' if travel_table is not None else 'DEMO_GEODESIC_35_KPH',
+    if best is None and allow_late:
+        late_ok, explored = True, 0
+        visit([], set(stop_map), start, load, 0, [])
+    if best is None: raise HTTPException(409, 'No route fits the capacity, time windows and work time.')
+    return {'stops': best, 'travel_minutes': round(best_travel,2), 'late_minutes': round(sum(v.get('late_minutes', 0) for v in best), 1), 'travel_basis': 'GOOGLE_ROADS_NO_TRAFFIC' if travel_table is not None else 'DEMO_GEODESIC_35_KPH',
         'is_road_eta': travel_table is not None, 'search_complete': explored <= budget, 'explored': min(explored,budget), 'planned_at': start.isoformat()}

@@ -66,7 +66,7 @@ def equipment_key(value):
 DRIVER_LOAD_SIZES = {'FTL': 'full truckloads', 'LTL': 'LTL loads', 'SMALL_PARCEL': 'small parcels'}
 
 
-def validate_candidate(db, actor, orders, driver, vehicle, planned_at, *, allow_off_duty=False):
+def validate_candidate(db, actor, orders, driver, vehicle):
     if vehicle.data.get('availability') == 'UNAVAILABLE': raise HTTPException(409, 'Vehicle is unavailable.')
     if driver.archived_at or vehicle.archived_at: raise HTTPException(409, 'Driver and vehicle must not be archived.')
     if not driver.active or not vehicle.active: raise HTTPException(409, 'Driver and vehicle must be active.')
@@ -74,11 +74,9 @@ def validate_candidate(db, actor, orders, driver, vehicle, planned_at, *, allow_
     if not account: raise HTTPException(409, 'Driver account is inactive.')
     if driver.vehicle_id != vehicle.id: raise HTTPException(409, 'Vehicle is not attached to this driver.')
     duty = db.scalar(select(DutySession).where(DutySession.organization_id == actor.organization_id, DutySession.driver_id == driver.id, DutySession.ended_at.is_(None)))
-    if not duty and not allow_off_duty: raise HTTPException(409, 'Driver must be On Duty before assignment.')
+    if not duty: raise HTTPException(409, 'Driver must be On Duty before assignment.')
     # No per-driver order count limit: vehicle Maximum stops, capacity, windows and route work time bound a Route.
     active_orders = [o for o in orders if o.status not in {'COMPLETED', 'CANCELLED'}]
-    start = driver.data.get('shift_start'); end = driver.data.get('shift_end')
-    if start and planned_at < datetime.fromisoformat(start): raise HTTPException(409, 'Route begins before the driver shift.')
     for order in orders:
         assigned = (order.booking or {}).get('assigned_driver')
         if assigned and assigned['id'] != str(driver.id):
@@ -108,12 +106,13 @@ def validate_candidate(db, actor, orders, driver, vehicle, planned_at, *, allow_
             crew = accessory.get('required_crew', 1)
             if crew > driver.data['crew_size']:
                 raise HTTPException(409, f'This order includes {accessory.get("name") or "an extra"}, which needs a {crew}-person team. Choose a driver set as a {crew}-person team.')
-    return datetime.fromisoformat(end) if end else None
 
 
-def plan_route(db, actor, orders, driver, vehicle, planned_at, road=True, origin=None, allow_off_duty=False):
-    """Validate and sequence a candidate Route without writing. `road=False` uses the built-in estimator (no provider call)."""
-    end = validate_candidate(db, actor, orders, driver, vehicle, planned_at, allow_off_duty=allow_off_duty)
+def plan_route(db, actor, orders, driver, vehicle, planned_at, road=True, origin=None):
+    """Validate and sequence a candidate Route without writing. `road=False` uses the built-in estimator (no provider call).
+    Assigning an Order beats leaving it waiting: when no sequence meets every time window, the plan with the least
+    lateness is returned with its `late_minutes`, and Needs Attention flags the late delivery."""
+    validate_candidate(db, actor, orders, driver, vehicle)
     stops = []
     for order in orders:
         for original in order.facts['stops']:
@@ -128,10 +127,10 @@ def plan_route(db, actor, orders, driver, vehicle, planned_at, road=True, origin
     travel_table = matrix(db, actor, ([{'id': '__driver__', 'address': origin}] if origin else []) + stops,
         vehicle=vehicle_data(db, actor.organization_id, vehicle), departure=planned_at, hazardous=any(i['dangerous_goods'] for i in items)) if road else None
     origins = {s['id']: travel_table.get(('__driver__',s['id'])) for s in stops} if origin and travel_table is not None else None
-    result = optimize(stops, items, vehicle.data, planned_at, end, driver.data['maximum_work_minutes'], travel_table, origin=origin, origin_minutes=origins)
+    result = optimize(stops, items, vehicle.data, planned_at, None, driver.data['maximum_work_minutes'], travel_table, origin=origin, origin_minutes=origins, allow_late=True)
     if travel_table is not None:
-        result = confirm(db, actor, stops, result, lambda table, minutes: optimize(stops, items, vehicle.data, planned_at, end,
-            driver.data['maximum_work_minutes'], table, origin=origin, origin_minutes=minutes),
+        result = confirm(db, actor, stops, result, lambda table, minutes: optimize(stops, items, vehicle.data, planned_at, None,
+            driver.data['maximum_work_minutes'], table, origin=origin, origin_minutes=minutes, allow_late=True),
             vehicle=vehicle_data(db, actor.organization_id, vehicle), origin=origin, hazardous=any(i['dangerous_goods'] for i in items))
     if road and dispatch_provider() == 'tomtom': result['travel_basis'] = 'TOMTOM_TRUCK_TRAFFIC'
     if road and dispatch_provider() == 'openrouteservice': result['travel_basis'] = 'ORS_TRUCK_NO_LIVE_TRAFFIC'
@@ -175,22 +174,19 @@ def mergeable_route(db, actor, driver, vehicle, lock=False, allow_live=False):
     raise HTTPException(409, 'Driver’s route is locked or underway. Finish it first.')
 
 
-def deadline_problem(order, zone, at):
-    """Why no driver can take this unassigned Order: a stop deadline already passed or set before its pickup, or None.
+def deadline_problem(order, zone):
+    """Why no driver can ever take this unassigned Order: a stop deadline set before its scheduled pickup, or None.
+    A deadline that has only passed is no refusal: the Order is still assigned, late, and Needs Attention flags it.
     A Same-Day Order's times are suggestions, so it never has one."""
     if same_day.flexible(order): return None
-    earliest = max(order.scheduled_at, at)
     for stop in (order.facts or {}).get('stops', ()):
         if not stop.get('window_end'): continue
         try: end = datetime.fromisoformat(stop['window_end'])
         except ValueError: continue
-        if end >= earliest: continue
+        if end >= order.scheduled_at: continue
         kind = 'Pickup' if stop.get('kind') == 'PICKUP' else 'Drop-off'
-        end_text = end.astimezone(zone).strftime('%b %-d, %-I:%M %p %Z')
-        if end < order.scheduled_at:
-            return (f'{kind} deadline ({end_text}) is earlier than the scheduled pickup '
-                f'({order.scheduled_at.astimezone(zone).strftime("%b %-d, %-I:%M %p %Z")}). Change the {kind.lower()} time to assign this order.')
-        return f'{kind} deadline ({end_text}) has already passed, so no driver can make it. Change the {kind.lower()} time to assign this order.'
+        return (f'{kind} deadline ({end.astimezone(zone).strftime("%b %-d, %-I:%M %p %Z")}) is earlier than the scheduled pickup '
+            f'({order.scheduled_at.astimezone(zone).strftime("%b %-d, %-I:%M %p %Z")}). Change the {kind.lower()} time to assign this order.')
     return None
 
 
@@ -203,7 +199,7 @@ def assign(db, actor, identity, data, key):
         company_lock(db, actor)
         order = record(db, Order, actor, identity, True); version(order, data.version)
         if order.status != 'NEW': raise HTTPException(409, 'Only unassigned Orders can be assigned.')
-        if problem := deadline_problem(order, company_zone(db, actor), now()): raise HTTPException(409, problem)
+        if problem := deadline_problem(order, company_zone(db, actor)): raise HTTPException(409, problem)
         driver = record(db, Driver, actor, data.driver_id, True)
         vehicle = record(db, Vehicle, actor, data.vehicle_id, True)
         if data.route_id:

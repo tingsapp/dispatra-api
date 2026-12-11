@@ -17,7 +17,7 @@ from app.events import publish
 from app.models import now, Organization
 from app.services import audit
 from app.operations import dispatch, same_day
-from app.operations.calendar import closed_reason, day_bounds
+from app.operations.calendar import day_bounds, outside_dispatch_hours
 from app.operations.common import command, company_lock, record, settings
 from app.operations.models import Order, Route, Settings
 from app.operations.schemas import Assignment
@@ -32,7 +32,7 @@ from app.agents.telemetry import monitor_run, step
 SYSTEM = SimpleNamespace(id=None, role=None)
 RETRY = timedelta(minutes=5)
 REUSE = timedelta(minutes=2)
-RULES_SUMMARY = 'Prioritizes vehicles parked in the pickup zone in the morning, then routes heading the order’s direction before free drivers and free drivers before routes heading across or away, then feasible route consolidation, route detour, delivery area and workload.'
+RULES_SUMMARY = 'Prioritizes drivers who arrive on time, then zone fit (a return load home, then both pickup and drop-off zones, then one), then routes heading the order’s direction before free drivers and free drivers before routes heading across or away, then feasible route consolidation, route detour, delivery area and workload.'
 
 
 class AgentDispatcher:
@@ -63,7 +63,7 @@ def ranked(order_brief, candidates, organization_id=None):
         first = ordered[0]['driver_id']
         order_index = {c['driver_id']:i for i,c in enumerate(ordered)}
         policy_candidates = list(candidates)
-        ordered.sort(key=lambda c:(*tier(c, policy_candidates), int(c['score']//5),order_index[c['driver_id']]))
+        ordered.sort(key=lambda c:(*tier(c, policy_candidates), int((c['metrics'].get('late_minutes') or 0)//5), int(c['score']//5),order_index[c['driver_id']]))
         if ordered[0]['driver_id'] != first: summary = RULES_SUMMARY
         return ordered, 'AI', summary, None
     except rank.Unavailable as error:
@@ -165,12 +165,13 @@ def auto_companies():
 
 def due(organization_id, limit=100):
     """Priced, unassigned Orders whose scheduled pickup is today or earlier, with bounded retry cooldown. AUTO dispatch
-    works only while the company is open (work hours and holidays, company time zone): Orders booked while closed wait,
-    and all are assigned from opening time. Later pickups wait for their own day; booking date never matters."""
+    runs from 06:00 to 19:00 company time every day, weekends and holidays included, whatever the company's work hours:
+    Orders booked outside it wait, and all are assigned from 06:00. Later pickups wait for their own day; booking date
+    never matters."""
     with Session(engine) as db, db.begin():
         context(db, organization_id)
         config = settings(db, AgentDispatcher(organization_id))[1]
-        if closed_reason(config, now()): return []
+        if outside_dispatch_hours(config, now()): return []
         orders = db.scalars(select(Order).where(Order.organization_id == organization_id, Order.status == 'NEW',
             Order.pricing['status'].astext == 'PRICED', Order.scheduled_at < day_bounds(config, now())[1])
             .order_by(Order.scheduled_at).limit(limit * 3)).all()
@@ -241,21 +242,8 @@ def dispatch_pending(organization_id, limit=100):
         context(db, organization_id)
         actor = AgentDispatcher(organization_id)
         orders = list(db.scalars(select(Order).where(Order.organization_id == organization_id, Order.id.in_(identities))))
-        proposals = [(o.id, c[0]['driver_id'] if c else None, bool(c and c[0]['metrics'].get('awaiting_duty'))) for o,c,_ in plan(db,actor,orders)]
-    for order_id, driver_id, awaiting_duty in proposals:
-        if awaiting_duty:
-            # Tentative roster allocations stay NEW; duty confirmation wakes normal eligibility.
-            with Session(engine) as db, db.begin():
-                context(db, organization_id)
-                actor = AgentDispatcher(organization_id)
-                company_lock(db, actor)
-                order = db.get(Order,order_id)
-                if not order or blocker(order) or not db.get(Organization,organization_id).active or settings(db,actor)[1].dispatch_mode!='AUTO': continue
-                save(db,organization_id,order_id,order.version,'AUTO','NO_CANDIDATE',[],
-                    [{'driver_id':driver_id,'driver_name':'Expected driver','driver_number':'',
-                      'reason':'Morning allocation is waiting for the scheduled driver to confirm On Duty.'}], 'RULES',RULES_SUMMARY,None)
-            results['NO_CANDIDATE'] += 1
-            continue
+        proposals = [(o.id, c[0]['driver_id'] if c else None) for o,c,_ in plan(db,actor,orders)]
+    for order_id, driver_id in proposals:
         step('Committing a geographic fleet allocation through normal dispatch checks.', organization_id)
         results[dispatch_order(organization_id, order_id, driver_id)] += 1
     return results

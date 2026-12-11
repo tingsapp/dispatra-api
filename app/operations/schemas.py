@@ -444,6 +444,12 @@ class VehicleUpdate(Version):
 
 
 class DriverData(Input):
+    @model_validator(mode='before')
+    @classmethod
+    def retired_shift(cls, data):
+        # Drivers have no shift; older clients and saved data may still send its boundaries.
+        return {key: value for key, value in data.items() if key not in ('shift_start', 'shift_end')} if isinstance(data, dict) else data
+
     name: Name
     avatar_url: str = Field(default='', max_length=280000)
     email: EmailStr
@@ -454,8 +460,6 @@ class DriverData(Input):
     crew_size: int = Field(default=1, ge=1, le=10)
     load_sizes: list[LoadSize] = Field(default_factory=lambda: ['FTL', 'LTL', 'SMALL_PARCEL'], min_length=1, max_length=3,
         description='Load sizes the driver handles; an Order of another size cannot be assigned to them. Drivers saved before this field handle all three.')
-    shift_start: AwareDatetime | None = None
-    shift_end: AwareDatetime | None = None
     maximum_work_minutes: int = Field(default=480, ge=1, le=1440)
     active: bool = True
 
@@ -467,9 +471,7 @@ class DriverData(Input):
     @model_validator(mode='after')
     def validate_driver(self):
         self.email = str(self.email).lower()
-        if (self.shift_start is None) != (self.shift_end is None): raise ValueError('Provide both shift boundaries')
         if len(set(self.load_sizes)) != len(self.load_sizes): raise ValueError('Duplicate load size')
-        if self.shift_start and self.shift_end <= self.shift_start: raise ValueError('Shift end must follow start')
         return self
 
 
