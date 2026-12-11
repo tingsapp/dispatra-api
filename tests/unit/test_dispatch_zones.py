@@ -17,6 +17,9 @@ ZONES = RateData(name='Zones', method='ZONE', zones=[{'id': 'n', 'name': 'North'
     {'id': 's', 'name': 'South', 'postal_codes': ['V5X']}, {'id': 'sea', 'name': 'Seattle', 'postal_codes': ['981']}, {'id': 'dt', 'name': 'Downtown Seattle', 'postal_codes': ['98101']}],
     weight_bands=[{'from_kg': 0, 'to_kg': 99, 'prices': {'n': 20, 's': 20, 'sea': 25, 'dt': 30}}])
 FIXED = RateData(name='Flat', method='FIXED').model_dump(mode='json')
+RICHMOND = RateData(name='Metro', method='ZONE', zones=[{'id': 'r', 'name': 'Richmond', 'postal_codes': ['V6X']},
+    {'id': 'v', 'name': 'Vancouver', 'postal_codes': ['V6A']}, {'id': 'su', 'name': 'Surrey', 'postal_codes': ['V3R']}],
+    weight_bands=[{'from_kg': 0, 'to_kg': 99, 'prices': {'r': 20, 'v': 20, 'su': 20}}])
 
 
 def local(day, hour, minute=0):
@@ -68,14 +71,26 @@ def test_zone_lookup_uses_the_most_specific_prefix():
     ('V5X 1A1', None, [drop('V7L 2B2')], 'RETURN_LOAD'),     # delivers in the pickup zone, the order goes home
     ('V7L 1A1', None, [drop('V5X 9Z9')], 'BOTH'),            # parks in the pickup zone, its Route delivers in the drop-off zone
     ('V6A 1E9', 'V7L 3C3', [drop('V5X 1B1')], 'BOTH'),       # driver stands in the pickup zone, Route reaches the drop-off zone
-    ('V7L 1A1', None, [], 'ONE'),                            # parks in the pickup zone only
-    ('V5X 1A1', None, [], 'ONE'),                            # only the drop-off zone: parking alone is not a return load
-    ('V7L 1A1', None, [drop('98101')], 'ONE'),
+    ('V6A 1E9', None, [drop('V5X 1B1')], 'ONE'),             # same drop-off zone, pickup elsewhere
+    ('V7L 1A1', None, [], 'ONE'),                            # free, parks in the pickup zone only
+    ('V5X 1A1', None, [], 'ONE'),                            # free, only the drop-off zone: parking alone is not a return load
+    ('V7L 1A1', None, [drop('98101')], 'NONE'),              # its Route delivers elsewhere: a free driver comes first
     ('V6A 1E9', None, [drop('98101')], 'NONE'),
 ])
 def test_driver_zones_count_pickup_and_drop_off(parking, position, route, expected):
     fit, pickup, drops = zone_fit(ZONES, order(), place(parking), place(position) if position else None, route)
     assert (fit, pickup, drops) == (expected, 'North', ['South'])
+
+
+def test_a_route_never_collects_every_zone():
+    # The picture: both trucks park in Richmond. A Route already going to Surrey must not take a Vancouver order from a free driver.
+    richmond_to_vancouver = order('V6X 4J7', 'V6A 1E9', RICHMOND.model_dump(mode='json'))
+    surrey_route = [{'kind': 'PICKUP', 'address': place('V6X 4J7')}, drop('V3R 5X9')]
+    assert zone_fit(RICHMOND, richmond_to_vancouver, place('V6X 1A1'), None, surrey_route)[0] == 'NONE'
+    assert zone_fit(RICHMOND, richmond_to_vancouver, place('V6X 1A1'), None, [])[0] == 'ONE'
+    vancouver_route = [{'kind': 'PICKUP', 'address': place('V6X 4J7')}, drop('V6A 2B2')]
+    assert zone_fit(RICHMOND, richmond_to_vancouver, place('V6X 1A1'), None, vancouver_route)[0] == 'BOTH'
+    assert zone_fit(RICHMOND, order('V6A 3C3', 'V6X 2B2', RICHMOND.model_dump(mode='json')), place('V6X 1A1'), None, vancouver_route)[0] == 'RETURN_LOAD'
 
 
 def test_an_order_without_a_zone_has_no_fit():

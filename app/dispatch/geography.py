@@ -123,17 +123,25 @@ ZONE_FITS = ('RETURN_LOAD', 'BOTH', 'ONE', 'NONE')
 
 
 def zone_fit(card, order, parking, position, route_stops):
-    """(fit, pickup zone name, drop-off zone names) of one driver: their zones are where the vehicle parks, where the
-    driver is, and the remaining stops of their Route; the Order's are its first pickup and every drop-off. The fit is None
-    when the Order has no zone."""
+    """(fit, pickup zone name, drop-off zone names) of one driver; the Order's zones are its first pickup and every
+    drop-off, and the fit is None when the Order has no zone.
+
+    A driver with a Route keeps it to the zones it already delivers in: RETURN_LOAD as above; BOTH when the Route
+    delivers in every drop-off zone and the pickup is in one of the driver's zones (where the vehicle parks, where the
+    driver is, the Route's remaining stops); ONE when only the drop-off zones match; NONE when the Route delivers
+    elsewhere, so a free driver comes first and one Route never collects every zone. A free driver's zones are where the
+    vehicle parks and where the driver is: BOTH, ONE (the pickup or a drop-off) or NONE."""
     names = {z.id: z.name for z in card.zones} if card else {}
     pickup = zone_id(card, first_pickup(order))
     drops = {z for s in order.facts['stops'] if s['kind'] == 'DROPOFF' and (z := zone_id(card, s['address']))}
     if pickup is None and not drops: return None, None, []
     home = zone_id(card, parking)
-    delivering = {zone_id(card, s['address']) for s in route_stops if s['kind'] == 'DROPOFF'} - {None}
     mine = ({home, zone_id(card, position)} | {zone_id(card, s['address']) for s in route_stops}) - {None}
-    if pickup in delivering and home and drops == {home}: fit = 'RETURN_LOAD'
+    delivering = {zone_id(card, s['address']) for s in route_stops if s['kind'] == 'DROPOFF'} - {None}
+    if route_stops:
+        if pickup in delivering and home and drops == {home}: fit = 'RETURN_LOAD'
+        elif drops and drops <= delivering: fit = 'BOTH' if pickup in mine else 'ONE'
+        else: fit = 'NONE'
     elif pickup in mine and drops and drops <= mine: fit = 'BOTH'
     elif pickup in mine or drops & mine: fit = 'ONE'
     else: fit = 'NONE'

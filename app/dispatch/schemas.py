@@ -9,7 +9,7 @@ class CandidateMetrics(BaseModel):
     zone: str | None = None
     zone_match: bool = False
     zone_fit: Literal['RETURN_LOAD', 'BOTH', 'ONE', 'NONE'] | None = Field(default=None,
-        description="The driver's zones (where the vehicle parks, where the driver is, the Route's remaining stops) against the Order's first pickup and drop-off zones, best first: RETURN_LOAD (the driver delivers in the pickup zone and the Order drops off where the vehicle parks), BOTH, ONE, NONE; null when the Order has no zone. Zones come from the Order's Zone Rate Card, else the company's default Zone Rate Card")
+        description="The Order's first pickup and drop-off zones against the driver's, best first: RETURN_LOAD (the Route delivers in the pickup zone and the Order drops off where the vehicle parks); for a driver with a Route, BOTH (the Route already delivers in the drop-off zones and the pickup is in the driver's zones), ONE (only the drop-off zones) or NONE (the Route delivers elsewhere, so a free driver comes first); for a free driver, BOTH, ONE or NONE against where the vehicle parks and where the driver is; null when the Order has no zone. Zones come from the Order's Zone Rate Card, else the company's default Zone Rate Card")
     pickup_zone: str | None = Field(default=None, description="Name of the Order's first pickup zone")
     dropoff_zones: list[str] = Field(default_factory=list, description="Names of the Order's drop-off zones")
     late_minutes: float = Field(default=0, description='Lateness this Order adds to the Route when no on-time plan exists; drivers who arrive on time rank first')

@@ -32,7 +32,7 @@ from app.agents.telemetry import monitor_run, step
 SYSTEM = SimpleNamespace(id=None, role=None)
 RETRY = timedelta(minutes=5)
 REUSE = timedelta(minutes=2)
-RULES_SUMMARY = 'Prioritizes drivers who arrive on time, then zone fit (a return load home, then both pickup and drop-off zones, then one), then routes heading the order’s direction before free drivers and free drivers before routes heading across or away, then feasible route consolidation, route detour, delivery area and workload.'
+RULES_SUMMARY = 'Prioritizes drivers who arrive on time, then zone fit (a return load home, then a Route already delivering in the drop-off zone, a free driver before a Route going elsewhere), then routes heading the order’s direction before free drivers and free drivers before routes heading across or away, then feasible route consolidation, route detour, delivery area and workload.'
 
 
 class AgentDispatcher:

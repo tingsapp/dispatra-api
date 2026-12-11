@@ -33760,7 +33760,7 @@
               }
             ],
             "title": "Zone Fit",
-            "description": "The driver's zones (where the vehicle parks, where the driver is, the Route's remaining stops) against the Order's first pickup and drop-off zones, best first: RETURN_LOAD (the driver delivers in the pickup zone and the Order drops off where the vehicle parks), BOTH, ONE, NONE; null when the Order has no zone. Zones come from the Order's Zone Rate Card, else the company's default Zone Rate Card"
+            "description": "The Order's first pickup and drop-off zones against the driver's, best first: RETURN_LOAD (the Route delivers in the pickup zone and the Order drops off where the vehicle parks); for a driver with a Route, BOTH (the Route already delivers in the drop-off zones and the pickup is in the driver's zones), ONE (only the drop-off zones) or NONE (the Route delivers elsewhere, so a free driver comes first); for a free driver, BOTH, ONE or NONE against where the vehicle parks and where the driver is; null when the Order has no zone. Zones come from the Order's Zone Rate Card, else the company's default Zone Rate Card"
           },
           "pickup_zone": {
             "anyOf": [

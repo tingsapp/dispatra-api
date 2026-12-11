@@ -168,9 +168,9 @@ def _decision_view(row: DispatchDecision, order_version: int, zone: ZoneInfo) ->
 
 RANKING_RULE = ('Recorded order, first wins, the same all day: (1) drivers who arrive within every time window before any '
     'who would arrive late (late ones only when no one is on time, least late first); (2) zone fit - a return load (the driver '
-    'delivers in the Order\'s pickup zone and the Order drops off where the vehicle parks), then both the pickup and drop-off '
-    'zones among the driver\'s zones (where the vehicle parks, where the driver is, the Route\'s stops), then one of them, '
-    'then neither; (3) a Route heading the Order\'s way, then no Route, then Routes heading across or away; (4) joining an '
+    'delivers in the Order\'s pickup zone and the Order drops off where the vehicle parks), then both zones (the Route already '
+    'delivers in the drop-off zone and the pickup is in the driver\'s zones; for a free driver, both where the vehicle parks or '
+    'the driver is), then one zone, then none (a Route delivering to other zones ranks after a free driver); (3) a Route heading the Order\'s way, then no Route, then Routes heading across or away; (4) joining an '
     'existing route that adds no more time than a new route; (5) lowest score (added driving including the trip to the pickup, '
     'wait time, delivery-area grouping, workload, vehicle type fit). Zones come from the Order\'s Zone Rate Card, else the '
     'company\'s default Zone Rate Card, for every pricing method. Start positions use live GPS under 2 minutes old, otherwise '
