@@ -17,6 +17,7 @@ from app.operations.models import Quote, Shipper
 from app.operations.schemas import DirectoryPasswordChange
 from . import drafting, records
 from .cards import reply, proposal, reference
+from .search import company_zone
 
 STATUS = {'NEEDS_REVIEW': 'Needs review', 'UNKNOWN_SENDER': 'Unknown sender', 'FAILED': 'Failed', 'NOT_AN_ORDER': 'Not an order'}
 EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
@@ -62,7 +63,7 @@ def requests(db, actor, plan, operation):
         if not row.draft: return reply(f'The email from {sender(row)} has no order draft yet. Ask me to read it again first.')
         if row.missing: return reply(f'The draft from {sender(row)} still needs: {"; ".join(row.missing)}. Complete it in the review queue.')
         body = drafting.validate(op.body, {'version': row.version, 'booking': row.draft})
-        lines += drafting.lines(None, drafting.humanize(db, actor.organization_id, {'booking': body['booking']}))
+        lines += drafting.lines(None, drafting.local(drafting.humanize(db, actor.organization_id, {'booking': body['booking']}), company_zone(db, actor.organization_id)))
         return proposal(name, op, subject, body, lines, row.id)
     lines.append({'field': 'Status', 'before': STATUS.get(row.status, row.status.title()), 'after': 'Discarded' if plan.operation == 'DISCARD' else 'Read again'})
     return proposal(name, op, subject, {'version': row.version}, lines, row.id)

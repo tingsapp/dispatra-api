@@ -732,6 +732,7 @@ def test_tracking_map_image_follows_tracking_visibility(setup, monkeypatch):
     url=fetched[-1]
     assert url.startswith('https://maps.googleapis.com/maps/api/staticmap?') and 'key=server-key' in url and '&signature=' in url
     assert 'label:P|49.260000,-123.110000' in url and 'label:D|49.270000,-123.110000' in url and 'label:T|49.260100,-123.110100' in url and 'enc:' in url
+    assert 'path=color:0x000000|weight:5|enc:' in url and url.count('markers=color:0x000000|') == 3
     assert image(client,order).status_code==200 and len(fetched)==1
     with TestClient(app,headers=HEADERS) as alice, TestClient(app,headers=HEADERS) as bob:
         other=check(post(client,BASE+'/shippers',{**w['shipper_body'], 'phone':'6045550198','name':'Bob Shipper','company_name':'Other Co','email':'bob@example.com'}),201)

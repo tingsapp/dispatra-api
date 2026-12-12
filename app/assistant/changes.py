@@ -189,11 +189,12 @@ def schema(op):
     return shape
 
 
-def normalized(db, actor, op, body):
-    """Body as the workspace schema would save it, with names for display; raw when legacy data no longer validates."""
+def normalized(db, actor, op, body, zone):
+    """Body as the workspace schema would save it, with names and company-local times for display; raw when legacy data
+    no longer validates."""
     try: body = drafting.validate(op.body, body)
     except drafting.Incomplete: pass
-    return drafting.humanize(db, actor.organization_id, {k: v for k, v in body.items() if k != 'version'})
+    return drafting.local(drafting.humanize(db, actor.organization_id, {k: v for k, v in body.items() if k != 'version'}), zone)
 
 
 def _resolve_and_validate(db, actor, entity, op, plan, shown, facts, zone, before=None, row=None):
@@ -246,10 +247,11 @@ def update(db, actor, entity, name, op, plan, row, subject):
             if route and route.status == 'PLANNED' and route.locked:
                 return reply(f'Order {row.number}’s route is locked. Unlock or unassign it before editing.', reference(entity, row))
     before = records.editable(db, actor, entity, row)
-    shown = drafting.humanize(db, actor.organization_id, before)
     zone, facts = context(db, actor)
+    # Stored instants are UTC; the AI reads and writes company-local wall time, so it must see that form to copy it.
+    shown = drafting.local(drafting.humanize(db, actor.organization_id, before), zone)
     body = _resolve_and_validate(db, actor, entity, op, plan, shown, facts, zone, before=before, row=row)
-    lines = drafting.lines(normalized(db, actor, op, {**before, 'version': row.version}), normalized(db, actor, op, body))
+    lines = drafting.lines(normalized(db, actor, op, {**before, 'version': row.version}, zone), normalized(db, actor, op, body, zone))
     if not lines: return reply(f'{subject[:1].upper()}{subject[1:]} already looks like that. Nothing to change.', reference(entity, row))
     return proposal(name, op, subject, body, lines, None if op.whole else row.id, reference(entity, row))
 
@@ -259,7 +261,7 @@ def create(db, actor, entity, name, op, plan):
     body = _resolve_and_validate(db, actor, entity, op, plan, {}, facts, zone)
     data = body.get('data', body)
     subject = data.get('company_name') or data.get('name') or body.get('code') or f'a new {records.NOUNS[entity]}'
-    lines = drafting.lines(None, normalized(db, actor, op, body))
+    lines = drafting.lines(None, normalized(db, actor, op, body, zone))
     if entity == 'QUOTE':
         # A quote is for a prospect: priced by a chosen rate card, never for an existing shipper.
         if body.get('shipper_id') or not body.get('rate_card_id'):
@@ -300,7 +302,7 @@ def new_order(db, actor, plan, op):
     draft, missing = booking.build(result, ctx, geocode.verify)
     if missing: raise drafting.Incomplete(missing)
     body = drafting.validate(op.body, draft)
-    lines = drafting.lines(None, normalized(db, actor, op, body))
+    lines = drafting.lines(None, normalized(db, actor, op, body, company_zone(db, actor.organization_id)))
     lines.insert(0, price_line(db, actor, op, body))
     return proposal('ORDER.CREATE', op, f'a new order for {records.label("SHIPPER", shipper)}', body, lines, references=reference('SHIPPER', shipper))
 
@@ -479,9 +481,9 @@ def update_many(db, actor, op, plan, rows):
             if route and route.status == 'PLANNED' and route.locked:
                 return reply(f'Order {row.number}’s route is locked. Unlock or unassign it before editing.', reference('ORDER', row))
         before = records.editable(db, actor, 'ORDER', row)
-        shown = drafting.humanize(db, actor.organization_id, before)
+        shown = drafting.local(drafting.humanize(db, actor.organization_id, before), zone)
         body = _resolve_and_validate(db, actor, 'ORDER', op, plan, shown, facts, zone, before=before, row=row)
-        row_lines = drafting.lines(normalized(db, actor, op, {**before, 'version': row.version}), normalized(db, actor, op, body))
+        row_lines = drafting.lines(normalized(db, actor, op, {**before, 'version': row.version}, zone), normalized(db, actor, op, body, zone))
         if not row_lines: continue
         items.append({'id': str(row.id), 'body': body})
         refs += reference('ORDER', row)

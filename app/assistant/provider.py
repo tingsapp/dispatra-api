@@ -60,7 +60,8 @@ current_record is empty, build a new record from the request alone.
 Refer to other records by their names or codes exactly as listed or written, never invent identifiers: the server
 looks them up. Write a new or changed address as one line: street, city, province, postal code. Keep unchanged
 addresses exactly as they are. Write times as ISO 8601 company-local wall time without offset (YYYY-MM-DDTHH:MM:SS),
-resolving words like "tomorrow" or "today" against company_local_now. When changing only the date (for example "to today"
+resolving words like "tomorrow" or "today" against company_local_now. A month and day without a year (for example "Sep 12")
+is its next occurrence on or after company_local_now's date. Times in current_record are already company-local wall time. When changing only the date (for example "to today"
 or "to tomorrow") without naming a new time, keep the existing time of day in company_time_zone from current_record and shift
 any stop window_start/window_end timestamps by the same date change so windows stay aligned with scheduled_at. Weights are kilograms and sizes centimetres unless the
 field name says otherwise; convert values the dispatcher gave in other units (company units are given for numbers

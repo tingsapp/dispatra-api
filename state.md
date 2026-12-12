@@ -1,3 +1,6 @@
+2026-12-12: Order tracking popup's static map now uses black pickup, drop-off and driver markers and a black route with sampled rounded turns; tracking visibility and endpoints are unchanged.
+Checks: focused tracking-map unit tests 2/2 passed; database-backed tracking-map test could not run because TEST_OWNER_DATABASE_URL and TEST_DATABASE_URL are unset.
+
 Published 2026-12-12T08:29Z as route_timeline_20261212: web 799d7d4 only (Monitor vehicle popup shows its Route as a stop timeline styled like the order Timeline, cleaner popup header). No API files, migration (0083) or restart; previous assets kept; records unchanged.
 Checks: deploy confirmed the served entry and the bundle carrying the route timeline, plus earlier released features (Road line, Start and return address); availability ok. Backup /var/backups/dispatra/route-timeline-20261212T082944Z; previous web /opt/dispatra/.web-route-timeline-old-24cac595-9be3-45f6-bdc5-e5c646481514; stage ../work/route-timeline-release-20261212.
 

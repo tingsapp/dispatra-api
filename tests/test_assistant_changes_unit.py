@@ -5,6 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from app.assistant import changes, cleanup, drafting, provider, records, service, workspace
 from app.assistant.schemas import SearchPlan, DraftedRecord, AssistantChangeCommand, AssistantReply
@@ -98,6 +99,31 @@ class DraftingTests(unittest.TestCase):
         self.assertEqual([line['field'] for line in created], ['Stop 1 Kind', 'Item 1 Quantity'])
         many = drafting.lines(None, {f'field_{n}': 'x' for n in range(25)})
         self.assertEqual(many[-1], {'field': 'More', 'before': None, 'after': '5 more fields'})
+
+    def test_a_stray_closing_brace_or_code_fence_still_reads_as_the_draft(self):
+        self.assertEqual(drafting.parsed('{"booking": {"scheduled_at": "2026-12-12T08:00:00"}}}'), {'booking': {'scheduled_at': '2026-12-12T08:00:00'}})
+        self.assertEqual(drafting.parsed('```json\n{"name": "Sam"}\n```'), {'name': 'Sam'})
+        self.assertIsNone(drafting.parsed('{"name": "Sam"} and also rename the vehicle'))
+        self.assertIsNone(drafting.parsed('[{"name": "Sam"}]'))
+        self.assertIsNone(drafting.parsed('{"name": '))
+
+    def test_an_unreadable_draft_is_asked_for_once_more(self):
+        bad, good = DraftedRecord(record_json='{"name": ', missing=[]), DraftedRecord(record_json='{"name": "Sam"}', missing=[])
+        with patch.object(provider, 'generate', side_effect=[bad, good]) as generate:
+            self.assertEqual(drafting.draft('rename to Sam', {}, {}, {}), {'name': 'Sam'})
+        self.assertEqual(generate.call_count, 2)
+        with patch.object(provider, 'generate', return_value=bad) as generate, self.assertRaises(drafting.Incomplete):
+            drafting.draft('rename to Sam', {}, {}, {})
+        self.assertEqual(generate.call_count, 2)
+
+    def test_stored_instants_read_as_company_local_wall_time(self):
+        zone = ZoneInfo('America/Chicago')
+        data = {'booking': {'scheduled_at': '2026-12-11T04:45:00Z', 'internal_notes': '2026-12-11T04:45:00Z',
+            'stops': [{'window_start': '2026-09-12T15:00:00+00:00', 'window_end': '2026-12-12T08:00:00', 'kind': 'PICKUP'}]}}
+        shown = drafting.local(data, zone)['booking']
+        self.assertEqual(shown['scheduled_at'], '2026-12-10T22:45:00')
+        self.assertEqual(shown['stops'][0], {'window_start': '2026-09-12T10:00:00', 'window_end': '2026-12-12T08:00:00', 'kind': 'PICKUP'})
+        self.assertEqual(shown['internal_notes'], '2026-12-11T04:45:00Z')
 
     def test_missing_values_are_plain_questions(self):
         from app.operations.schemas import DriverData
@@ -362,12 +388,26 @@ class PrepareTests(unittest.TestCase):
         with patch.object(changes, 'context', return_value=(None, {})), \
              patch.object(drafting, 'humanize', side_effect=lambda db, org, data: data), \
              patch.object(changes, '_resolve_and_validate', side_effect=[updated(first), updated(second)]), \
-             patch.object(changes, 'normalized', side_effect=lambda db, actor, op, body: {k: v for k, v in body.items() if k != 'version'}):
+             patch.object(changes, 'normalized', side_effect=lambda db, actor, op, body, zone: {k: v for k, v in body.items() if k != 'version'}):
             result = changes.prepare(db, ACTOR, plan('ORDER', 'UPDATE', '', 'change scheduled pickup to today'), history=history)
         change = result['change']
         self.assertEqual((change.operation, change.subject, change.target_id), ('ORDER.UPDATE_MANY', '2 orders', None))
         self.assertEqual([item['id'] for item in change.body['items']], [str(first.id), str(second.id)])
         self.assertEqual([line.field for line in change.lines], ['DDO-3967 Scheduled at', 'DDO-2067 Scheduled at'])
+
+    def test_order_edit_drafts_and_shows_times_in_company_local_time(self):
+        zone = ZoneInfo('America/Chicago')
+        order = SimpleNamespace(id=uuid4(), number='DDO-8589', status='NEW', version=3, route_id=None, booking={'shipper': {'name': 'Zia'}},
+            facts={'scheduled_at': '2026-12-11T04:45:00Z', 'stops': [{'kind': 'DROPOFF', 'window_end': '2026-12-11T06:59:00Z'}]})
+        moved = {'version': 3, 'booking': {'scheduled_at': '2026-12-12T22:45:00-06:00', 'stops': [{'kind': 'DROPOFF', 'window_end': '2026-12-13T00:59:00-06:00'}]}}
+        with patch.object(records, 'find', return_value=[order]), patch.object(changes, 'context', return_value=(zone, {})), \
+             patch.object(drafting, 'humanize', side_effect=lambda db, org, data: data), \
+             patch.object(changes, '_resolve_and_validate', return_value=moved) as draft:
+            change = changes.prepare(None, ACTOR, plan('ORDER', 'UPDATE', 'DDO-8589', 'move it to Dec 12'))['change']
+        self.assertEqual(draft.call_args.args[5]['booking'], {'scheduled_at': '2026-12-10T22:45:00', 'stops': [{'kind': 'DROPOFF', 'window_end': '2026-12-11T00:59:00'}]})
+        self.assertEqual([line.model_dump() for line in change.lines], [
+            {'field': 'Scheduled at', 'before': 'Dec 10, 2026 10:45 PM', 'after': 'Dec 12, 2026 10:45 PM'},
+            {'field': 'Stop 1 Window end', 'before': 'Dec 11, 2026 12:59 AM', 'after': 'Dec 13, 2026 12:59 AM'}])
 
     def test_multi_order_archive_splits_comma_targets_and_uses_per_order_keys(self):
         from app.assistant.schemas import OrderBatchClose

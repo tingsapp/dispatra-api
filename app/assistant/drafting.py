@@ -109,16 +109,34 @@ def address(value, known, problems, optional=False):
 
 
 def draft(request, record, schema, context, repair=None):
-    """Ask the AI for the complete request body with the dispatcher's changes applied."""
+    """Ask the AI for the complete request body with the dispatcher's changes applied; one more try if it is unreadable."""
     facts = {'request': request, 'current_record': record, 'request_schema': schema, **context}
     if repair: facts['previous_errors'] = repair
-    drafted = provider.generate(DraftedRecord, provider.DRAFT,
-        [{'role': 'user', 'content': 'Draft this change (data only):\n' + json.dumps(facts, default=str)}])
-    if drafted.missing: raise Incomplete(drafted.missing)
-    try: body = json.loads(drafted.record_json)
-    except ValueError: raise Incomplete(['I couldn’t work out that change. Say it again with the exact values.']) from None
-    if not isinstance(body, dict): raise Incomplete(['I couldn’t work out that change. Say it again with the exact values.'])
-    return body
+    for _ in range(2):
+        drafted = provider.generate(DraftedRecord, provider.DRAFT,
+            [{'role': 'user', 'content': 'Draft this change (data only):\n' + json.dumps(facts, default=str)}])
+        if drafted.missing: raise Incomplete(drafted.missing)
+        body = parsed(drafted.record_json)
+        if body is not None: return body
+    raise Incomplete(['I couldn’t work out that change. Say it again with the exact values.'])
+
+
+def parsed(text):
+    """The drafted object. The AI sometimes wraps it in a code fence or adds a stray closing brace after it."""
+    text = text.strip().removeprefix('```json').removeprefix('```').strip()
+    try: body, end = json.JSONDecoder().raw_decode(text)
+    except ValueError: return None
+    return body if isinstance(body, dict) and not text[end:].strip(' \t\r\n}`') else None
+
+
+def local(data, zone):
+    """Stored instants as company-local wall time without offset: the form the AI writes and the dispatcher reads."""
+    def visit(path, key, value):
+        if key not in MOMENTS or not isinstance(value, str): return value
+        try: instant = datetime.fromisoformat(value)
+        except ValueError: return value
+        return instant.astimezone(zone).replace(tzinfo=None).isoformat() if instant.tzinfo else value
+    return walk(data, visit)
 
 
 def validate(schema, body):

@@ -7,6 +7,7 @@ URL-signing secret stay on the server. Road geometry is cached per Order version
 import base64
 import hashlib
 import hmac
+import math
 import os
 import time
 import urllib.error
@@ -22,8 +23,7 @@ from .travel import order_road_path, provider
 BASE = 'https://maps.googleapis.com'
 ENDPOINT = '/maps/api/staticmap'
 IMAGE_SECONDS, MAX_URL, MAX_BYTES = 60, 8000, 2_000_000
-# Same colours as the tracking stop list (pickup slate, delivery blue); the driver stands out in amber.
-COLORS = {'PICKUP': '0x334155', 'DROPOFF': '0x2563eb', 'DRIVER': '0xf59e0b'}
+COLORS = {'PICKUP': '0x000000', 'DROPOFF': '0x000000', 'DRIVER': '0x000000'}
 LABELS = {'PICKUP': 'P', 'DROPOFF': 'D', 'DRIVER': 'T'}
 
 
@@ -60,15 +60,45 @@ def encode_polyline(points):
     return ''.join(out)
 
 
+def rounded_road(points, samples=5):
+    """Sample soft corners in local metres for Static Maps, which accepts only straight path segments."""
+    route = [point for index, point in enumerate(points) if not index or point != points[index - 1]]
+    if len(route) < 3: return route
+    lat_scale = 110_540
+    lng_scale = math.cos(math.radians(route[0][0])) * 111_320
+    xy = [(lng * lng_scale, lat * lat_scale) for lat, lng in route]
+    # Match the rounded routes in the interactive maps while retaining the road endpoints.
+    width = max(x for x, _ in xy) - min(x for x, _ in xy)
+    height = max(y for _, y in xy) - min(y for _, y in xy)
+    radius = max(20, 22 * max(width / 640, height / 320))
+    out = [route[0]]
+    for before, corner, after in zip(xy, xy[1:], xy[2:]):
+        incoming = math.dist(before, corner)
+        outgoing = math.dist(corner, after)
+        if not incoming or not outgoing: continue
+        cut = min(radius, incoming * 0.45, outgoing * 0.45)
+        start = tuple(c + (b - c) * cut / incoming for b, c in zip(before, corner))
+        end = tuple(c + (a - c) * cut / outgoing for a, c in zip(after, corner))
+        for step in range(samples + 1):
+            t = step / samples
+            x, y = (start[i] * (1 - t) ** 2 + 2 * corner[i] * t * (1 - t) + end[i] * t ** 2 for i in (0, 1))
+            out.append([y / lat_scale, x / lng_scale])
+    out.append(route[-1])
+    return out
+
+
 def _road(db, actor, order):
     key = (str(order.organization_id), str(order.id), order.version)
     cached = paths.get(key)
     if cached is None:
         try: points = order_road_path(db, actor, Booking.model_validate(order.facts))
         except HTTPException: points = []
-        # Keep the URL well under Google's limit by thinning long routes evenly; ends are always kept.
-        while len(encode_polyline(points)) > MAX_URL // 2 and len(points) > 2: points = points[::2] + ([points[-1]] if len(points) % 2 == 0 else [])
-        cached = encode_polyline(points) if len(points) > 1 else ''
+        # Leave room for markers, key and signature; thin before rounding so the visible corners stay smooth.
+        rounded = rounded_road(points)
+        while len(encode_polyline(rounded)) > MAX_URL // 2 and len(points) > 2:
+            points = points[::2] + ([points[-1]] if len(points) % 2 == 0 else [])
+            rounded = rounded_road(points)
+        cached = encode_polyline(rounded) if len(rounded) > 1 else ''
         paths.put(key, cached)
     return cached
 
@@ -81,7 +111,7 @@ def sign(path_and_query, secret):
 def map_url(tracking, road, key, secret=None):
     point = lambda lat, lng: f'{lat:.6f},{lng:.6f}'
     query = [('size', '640x320'), ('scale', '2'), ('maptype', 'roadmap'), ('language', 'en')]
-    if road: query.append(('path', f'color:0x2563eb99|weight:5|enc:{road}'))
+    if road: query.append(('path', f'color:0x000000|weight:5|enc:{road}'))
     for kind in ('PICKUP', 'DROPOFF'):
         spots = [point(s['address']['latitude'], s['address']['longitude']) for s in tracking['stops']
             if s['kind'] == kind and s['address'].get('latitude') is not None and s['address'].get('longitude') is not None]
