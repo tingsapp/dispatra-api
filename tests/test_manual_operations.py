@@ -626,6 +626,23 @@ def test_driver_route_road_path_uses_owned_route_and_vehicle_origin(setup,monkey
     assert mobile.get(BASE+f'/driver/routes/{uuid4()}/road-path').status_code==404
 
 
+def test_dispatcher_route_road_path_follows_the_planned_stop_order(setup,monkeypatch):
+    w=setup;client=w['client'];first=new_order(w);route=assign(w,first)
+    from app.operations import driver_route_path
+    captured={}
+    monkeypatch.setattr(driver_route_path.travel,'dispatch_provider',lambda:'tomtom')
+    def road(addresses,vehicle,**options):
+        captured.update(addresses=addresses,options=options)
+        return {'points':[[49.26,-123.11],[49.27,-123.11]]}
+    monkeypatch.setattr(driver_route_path.tomtom,'route',road)
+    result=check(client.get(BASE+f'/routes/{route["id"]}/road-path'))
+    assert result['points']==[[49.26,-123.11],[49.27,-123.11]] and result['truck_profile_applied'] is True
+    # One line from the truck through every visit in route order, never one line per Order.
+    visits=[s['stop_id'] for s in sorted(check(client.get(BASE+f'/routes/{route["id"]}'))['stops'],key=lambda s:s['position'])]
+    assert len(captured['addresses'])==1+len(visits) and captured['options']['geometry'] is True
+    assert w['mobile'].get(BASE+f'/routes/{route["id"]}/road-path').status_code==403
+
+
 def test_order_tracking_live_location_privacy(setup):
     w=setup;client=w['client'];mobile=w['mobile']
     avatar = 'https://example.com/dana.png'

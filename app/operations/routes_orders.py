@@ -152,6 +152,13 @@ def routes(slug: str, db: DB, after: UUID | None = None, limit: int = Query(50,g
     return [dispatch.route_view(db,user,r) for r in db.scalars(query)]
 
 
+@router.get('/routes/{identity}/road-path', response_model=RoadPathView)
+def route_road_path(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
+    """The Route's road line in planned stop order, from fresh driver GPS or vehicle parking through every remaining visit."""
+    from . import driver_route_path
+    return driver_route_path.path(db, user, identity)
+
+
 @router.get('/routes/{identity}/approach', response_model=RoadPathView)
 def route_approach(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
     """Road segment from fresh driver GPS or vehicle parking to the next pending visit."""

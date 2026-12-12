@@ -1,4 +1,5 @@
-"""Driver-scoped road geometry for the authenticated driver's own route."""
+"""Road geometry of one Route in planned stop order, from the truck (fresh GPS, else its parking) through every remaining
+visit: the driver's own Route in the driver app, and any company Route on the dispatcher Monitor."""
 from fastapi import HTTPException
 from sqlalchemy import select
 
@@ -16,7 +17,7 @@ def require_truck_provider(provider: str) -> str:
 
 def path(db, actor, identity):
     route = record(db, Route, actor, identity)
-    if route.driver_id != actor.driver_id:
+    if actor.role != 'DISPATCHER' and route.driver_id != actor.driver_id:
         raise HTTPException(404, 'Route not found.')
     if route.status == 'CANCELLED':
         return {'points': []}
