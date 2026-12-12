@@ -1,3 +1,6 @@
+Published 2026-12-12T06:56Z as route_line_20261211: API ea86af4 (dispatcher GET /routes/{id}/road-path) and web 272fd20 (Monitor draws one optimized road line per Route instead of one line per Order). No new migration (0083); records and catalogue unchanged; all 13 services restarted (two 503s only during restart). First run stopped at its pre-check (partial candidate tree) before any change; restaged with the full tree.
+Checks: on-host unit gate live 193/193, candidate 195/195; deploy confirmed the live OpenAPI path and served bundle; live route lines from openrouteservice: Maya 690 points warehouse → Surrey, Naqib 783 points Powell St → Powell St. Backup /var/backups/dispatra/route-line-20261212T065507Z; previous web /opt/dispatra/.web-route-line-old-fad88ebe-6100-46e8-b64e-b4915cc866ab; stage ../work/route-line-release-20261211.
+
 2026-12-11 Dispatcher route road line: `GET /routes/{id}/road-path` (dispatcher) returns the driver-route geometry (truck origin through every remaining visit in optimized stop order, truck provider) for any company Route; `driver_route_path.path` allows dispatchers. openapi.json regenerated.
 Checks: `pytest --noconftest` unit test_route_road_path 2/2 (new); PostgreSQL test_dispatcher_route_road_path added, not run (no test DB credentials).
 
