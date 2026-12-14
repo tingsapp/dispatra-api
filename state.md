@@ -1,3 +1,6 @@
+Published 2026-12-14T16:32Z as zone_card_20261214: API b9655cd (dispatch zones from the company's current Zone Rate Card before an Order's frozen pricing card). API only, web unchanged; geography.py and its unit test; no migration (0083); records unchanged; all 13 services restarted (two 503s only during restart). Live API matched f440d7f before release (no drift).
+Checks: on-host unit gate live 243/243, candidate 243/243; deploy probe imported the new zone_card as dispatra-app; served web entry and availability ok; deployed geography.py hash-equal to b9655cd. Backup /var/backups/dispatra/zone-card-20261214T163200Z; stage ../work/zone-card-release-20261214.
+
 2026-12-14: Dispatch zones come from the company's current Zone Rate Card before an Order's frozen pricing card (`geography.zone_card`), so postal codes added to a zone count for Orders priced earlier; prices stay frozen. Cause: live DTO-4232 (pickup V3T) still went to Emma after V3T was added to Surrey, because its frozen card listed Surrey as V3R only, so Maya (delivering in Surrey, parked in the drop-off zone) ranked NONE instead of RETURN_LOAD.
 Checks: related DB-free tests 58/58 (test_dispatch_zones, test_on_the_way, test_stale_route_start, assistant diagnostics/actions units); test_dispatch_agent.py (PostgreSQL) not run. Not released.
 
