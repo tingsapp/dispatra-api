@@ -8,7 +8,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from app.assistant import changes, cleanup, drafting, provider, records, service, workspace
-from app.assistant.schemas import SearchPlan, DraftedRecord, AssistantChangeCommand, AssistantReply
+from app.assistant.schemas import SearchPlan, GroundedAnswer, DraftedRecord, AssistantChangeCommand, AssistantReply
 
 ORG = uuid4()
 ACTOR = SimpleNamespace(organization_id=ORG, role='DISPATCHER', id=uuid4())
@@ -27,11 +27,189 @@ def driver_row():
 
 
 class OperationTests(unittest.TestCase):
+    def test_explicit_read_only_lookup_skips_planner(self):
+        self.assertEqual(service.simple_inventory('List all unassigned orders'), ('ORDER', False, ['NEW'], 'unassigned'))
+        self.assertEqual(service.simple_inventory('How many completed orders?'), ('ORDER', True, ['COMPLETED'], 'completed'))
+        direct = service.direct_lookup('Where is order DDO-1042?')
+        self.assertEqual((direct.query, direct.kinds, direct.action), ('DDO-1042', ['ORDER'], 'NONE'))
+        self.assertIsNone(service.direct_lookup('Cancel order DDO-1042'))
+        self.assertIsNone(service.direct_lookup('Get order DDO-1042 cancelled'))
+        self.assertIsNone(service.direct_lookup('Get order DDO-1042 restored'))
+        self.assertIsNone(service.direct_lookup('Get order DDO-1042 unassigned'))
+        self.assertIsNone(service.direct_lookup('Get order DDO-1042 updated'))
+        self.assertIsNone(service.direct_lookup('Show order details'))
+
+    def test_unmatched_explicit_lookup_is_planned_then_answered_without_answer_call(self):
+        question = SimpleNamespace(kind='CHAT', history=[], message='Find order DDO-404')
+        planned = SearchPlan(include_records=True, query='DDO-404', kinds=['ORDER'], order_statuses=[],
+            action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
+        calls = []
+        def generate(schema, *_):
+            calls.append(schema)
+            return planned
+        with patch.object(provider, 'generate', side_effect=generate), \
+             patch.object(service.search, 'collect', return_value=([], {'ORDER': 0})), \
+             patch.object(service, 'archived_match', return_value=False), \
+             patch.object(service.search, 'overview', side_effect=AssertionError('overview called')), \
+             patch.object(service, 'monitor_run') as run:
+            run.return_value.__enter__.return_value = SimpleNamespace(step=lambda *a, **k: None)
+            result = service.ask(None, ACTOR, question)
+        self.assertEqual(calls, [SearchPlan])
+        self.assertIn('DDO-404', result.message)
+
+    def test_lookup_with_extra_words_falls_back_to_the_planner(self):
+        # "on the map" is not part of the order number; the planner extracts DDO-1042 as it did before.
+        question = SimpleNamespace(kind='CHAT', history=[], message='Show me order DDO-1042 on the map')
+        planned = SearchPlan(include_records=True, query='DDO-1042', kinds=['ORDER'], order_statuses=[],
+            action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
+        calls = []
+        def generate(schema, *_):
+            calls.append(schema)
+            return planned if schema is SearchPlan else GroundedAnswer(message='Order DDO-1042 is assigned.', references=[])
+        with patch.object(provider, 'generate', side_effect=generate), \
+             patch.object(service.search, 'collect', side_effect=lambda db, org, p: ([], {'ORDER': 1 if p.query == 'DDO-1042' else 0})), \
+             patch.object(service.search, 'overview', return_value={}), \
+             patch.object(service.search, 'workspace_context', return_value={}), \
+             patch.object(service, 'monitor_run') as run:
+            run.return_value.__enter__.return_value = SimpleNamespace(step=lambda *a, **k: None)
+            result = service.ask(None, ACTOR, question)
+        self.assertEqual(calls, [SearchPlan, GroundedAnswer])
+        self.assertEqual(result.message, 'Order DDO-1042 is assigned.')
+
+    def test_archived_order_is_answered_not_reported_missing(self):
+        question = SimpleNamespace(kind='CHAT', history=[], message='Where is order DDO-77?')
+        planned = SearchPlan(include_records=True, query='DDO-77', kinds=['ORDER'], order_statuses=[],
+            action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
+        def generate(schema, *_):
+            return planned if schema is SearchPlan else GroundedAnswer(message='DDO-77 was archived.', references=[])
+        with patch.object(provider, 'generate', side_effect=generate), \
+             patch.object(service.search, 'collect', return_value=([], {'ORDER': 0})), \
+             patch.object(service, 'archived_match', return_value=True), \
+             patch.object(service.search, 'overview', return_value={}), \
+             patch.object(service.search, 'workspace_context', return_value={'archived_orders': [{'order_number': 'DDO-77'}]}), \
+             patch.object(service, 'monitor_run') as run:
+            run.return_value.__enter__.return_value = SimpleNamespace(step=lambda *a, **k: None)
+            result = service.ask(None, ACTOR, question)
+        self.assertEqual(result.message, 'DDO-77 was archived.')
+
+    def test_answer_keeps_the_whole_bounded_conversation(self):
+        history = [SimpleNamespace(model_dump=lambda i=i: {'role': 'user' if i % 2 == 0 else 'assistant', 'content': f'turn {i}'})
+            for i in range(8)]
+        question = SimpleNamespace(kind='CHAT', history=history, message='Which of those is later?')
+        planned = SearchPlan(include_records=True, query='', kinds=['ORDER'], order_statuses=[],
+            action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
+        seen = {}
+        def generate(schema, _instructions, messages):
+            seen[schema] = messages
+            return planned if schema is SearchPlan else GroundedAnswer(message='DDO-2 is later.', references=[])
+        with patch.object(provider, 'generate', side_effect=generate), \
+             patch.object(service.search, 'collect', return_value=([], {'ORDER': 2})), \
+             patch.object(service.search, 'overview', return_value={}), \
+             patch.object(service.search, 'workspace_context', return_value={}), \
+             patch.object(service, 'monitor_run') as run:
+            run.return_value.__enter__.return_value = SimpleNamespace(step=lambda *a, **k: None)
+            service.ask(None, ACTOR, question)
+        self.assertEqual([m['content'] for m in seen[GroundedAnswer][:8]], [f'turn {i}' for i in range(8)])
+
+    def test_catalog_inventory_lists_every_item_with_its_details(self):
+        catalog = {'accessorials': [{'name': f'Extra {i}', 'code': f'X{i}', 'amount': '25.00', 'required_equipment': ['dolly'],
+            'required_crew': 2} for i in range(10)]}
+        with patch('app.assistant.knowledge.catalog_and_rates', return_value=catalog):
+            total, names = service.other_inventory(None, ORG, 'ACCESSORIAL', False)
+        self.assertEqual(total, 10)
+        self.assertEqual(len(names), 10)
+        self.assertEqual(names[0], 'Extra 0 (X0) · amount: 25.00 · required equipment: dolly · required crew: 2')
+        self.assertIsNone(service.simple_inventory('List quotes'))
+        self.assertIsNone(service.simple_inventory('How many issues?'))
+
+    def test_matched_explicit_lookup_uses_only_answer_model(self):
+        question = SimpleNamespace(kind='CHAT', history=[], message='Where is order DDO-1042?')
+        calls = []
+        def generate(schema, *_):
+            calls.append(schema)
+            return GroundedAnswer(message='Order DDO-1042 is assigned.', references=[])
+        with patch.object(provider, 'generate', side_effect=generate), \
+             patch.object(service.search, 'collect', return_value=([], {'ORDER': 1})), \
+             patch.object(service.search, 'overview', return_value={'time_zone': 'UTC'}), \
+             patch.object(service.search, 'workspace_context', return_value={'order_diagnosis': {'status': 'ASSIGNED'}}), \
+             patch.object(service, 'monitor_run') as run:
+            run.return_value.__enter__.return_value = SimpleNamespace(step=lambda *a, **k: None)
+            result = service.ask(None, ACTOR, question)
+        self.assertEqual(result.message, 'Order DDO-1042 is assigned.')
+        self.assertEqual(calls, [GroundedAnswer])
+
+    def test_named_record_overview_omits_unrelated_counts(self):
+        direct = service.direct_lookup('Where is order DDO-1042?')
+        overview = {'time_zone': 'America/Vancouver', 'local_time': '12:30', 'total_orders': 100,
+            'company_settings': {'taxes': ['GST']}, 'dispatch_mode': 'AUTO'}
+        self.assertEqual(service.compact_overview(overview, direct, 'Where is order DDO-1042?'),
+            {'time_zone': 'America/Vancouver', 'local_time': '12:30', 'dispatch_mode': 'AUTO'})
+        self.assertEqual(service.compact_overview(overview, direct, 'Why is order DDO-1042 unassigned?'), overview)
+        self.assertEqual(service.compact_overview(overview, direct, 'How many orders for shipper ABC?'), overview)
+        snapshot = {'order_diagnosis': {'status': 'NEW'}, 'company_settings': {'hours': '9-5'}}
+        self.assertEqual(service.compact_context(snapshot, direct, 'Where is order DDO-1042?'),
+            {'order_diagnosis': {'status': 'NEW'}})
+        self.assertEqual(service.compact_context(snapshot, direct, 'How many hours can driver Alex work?'), snapshot)
+
+    def test_planned_count_uses_exact_aggregate_without_answer_call(self):
+        selected = SearchPlan(include_records=False, query='ABC', kinds=['SHIPPER'], order_statuses=[],
+            action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
+        self.assertEqual(service.count_reply('How many ABC shippers do we have?', selected, {'SHIPPER': 2}),
+            'There are 2 shippers matching “ABC”.')
+        self.assertIsNone(service.count_reply('How many shippers are active today?', selected, {'SHIPPER': 2}))
+        self.assertIsNone(service.count_reply('How many ABC shippers this month?', selected, {'SHIPPER': 2}))
+        self.assertIsNone(service.count_reply('How many active drivers?', selected, {'DRIVER': 2}))
+        question = SimpleNamespace(kind='CHAT', history=[], message='How many ABC shippers do we have?')
+        calls = []
+        def generate(schema, *_):
+            calls.append(schema)
+            return selected
+        with patch.object(provider, 'generate', side_effect=generate), \
+             patch.object(service.search, 'collect', return_value=([], {'SHIPPER': 2})), \
+             patch.object(service.search, 'overview', side_effect=AssertionError('overview called')), \
+             patch.object(service, 'monitor_run') as run:
+            run.return_value.__enter__.return_value = SimpleNamespace(step=lambda *a, **k: None)
+            result = service.ask(None, ACTOR, question)
+        self.assertEqual((result.message, calls), ('There are 2 shippers matching “ABC”.', [SearchPlan]))
+
+    def test_request_usage_counts_provider_calls_and_cached_tokens(self):
+        response = SimpleNamespace(output_parsed=plan('DRIVER', 'UPDATE'), usage=SimpleNamespace(
+            input_tokens=120, output_tokens=30, input_tokens_details=SimpleNamespace(cached_tokens=80)))
+        client = Mock()
+        client.responses.parse.return_value = response
+        with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key', 'CHAT_AGENT_PLAN_MODEL': 'test-small'}), \
+             patch.object(provider.openai, 'OpenAI', return_value=client), \
+             patch.object(provider.logger, 'info') as log:
+            with provider.track_request_usage() as counts:
+                provider.mark_route('inventory')
+                provider.generate(SearchPlan, 'instructions', [{'role': 'user', 'content': 'test'}])
+        self.assertEqual({key: counts[key] for key in ('calls', 'input_tokens', 'output_tokens', 'cached_tokens')},
+            {'calls': 1, 'input_tokens': 120, 'output_tokens': 30, 'cached_tokens': 80})
+        self.assertEqual(client.responses.parse.call_args.kwargs['model'], 'test-small')
+        self.assertEqual(client.responses.parse.call_args.kwargs['prompt_cache_key'], 'dispatra-chat-searchplan-v1')
+        self.assertEqual(counts['route'], 'inventory')
+        self.assertTrue(any(call.args[0].startswith('assistant_request_usage') for call in log.call_args_list))
+
+    def test_sensitive_dispatcher_requests_use_secure_forms_without_model(self):
+        self.assertEqual(service.secure_handoff('Change my password'), 'profile')
+        self.assertEqual(service.secure_handoff('Delete our company account'), 'profile')
+        self.assertEqual(service.secure_handoff('Add a credit card for billing'), 'subscription')
+        self.assertIsNone(service.secure_handoff('Change the billing customer on order DDO-1042'))
+        self.assertIsNone(service.secure_handoff('Show the billing details on order DDO-1042'))
+        self.assertEqual(service.secure_handoff('Connect Samsara with an API key'), 'integrations')
+        self.assertIsNone(service.secure_handoff('Reset driver Alex password'))
+        # A driver or shipper password reset and tax/fuel "billing settings" are chat changes, not secure forms.
+        self.assertIsNone(service.secure_handoff('Give Alex a new password'))
+        self.assertIsNone(service.secure_handoff('Change the password for Acme'))
+        self.assertIsNone(service.secure_handoff('Update billing settings: fuel surcharge 5%'))
+        self.assertEqual(service.secure_handoff('Update our password'), 'profile')
+        self.assertEqual(service.secure_handoff('Show our invoice history'), 'subscription')
+
     def test_only_listed_company_records_are_reachable(self):
         self.assertEqual(records.operation('DRIVER', 'UPDATE')[0], 'DRIVER.UPDATE')
         self.assertEqual(records.operation('ORDER', 'DELETE')[0], 'ORDER.ARCHIVE')
         self.assertEqual(records.named('ORDER.ARCHIVE')[0], 'ORDER')
-        self.assertIsNone(records.operation('ISSUE', 'CREATE'))
+        self.assertEqual(records.operation('ISSUE', 'CREATE')[0], 'ISSUE.CREATE')
         self.assertEqual(records.operation('NOTIFICATION', 'READ_ALL')[0], 'NOTIFICATION.READ_ALL')
         self.assertIsNone(records.operation('NOTIFICATION', 'DELETE'))
         self.assertIsNone(records.operation('NONE', 'NONE'))
@@ -39,9 +217,70 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(records.named('USER.UPDATE'), (None, None))
 
     def test_unsupported_request_proposes_nothing(self):
-        result = changes.prepare(None, ACTOR, plan('ISSUE', 'CREATE'))
+        result = changes.prepare(None, ACTOR, plan('ISSUE', 'UPDATE'))
         self.assertIsNone(result['change'])
         self.assertIn('Dispatcher accounts and billing', result['message'])
+
+    def test_order_message_card_names_recipient_and_waits_for_confirmation(self):
+        order = SimpleNamespace(id=uuid4(), number='DDO-1042', route_id=uuid4())
+        route = SimpleNamespace(driver_id=uuid4())
+        db = Mock()
+        db.scalar.return_value = route
+        with patch.object(records, 'find', return_value=[order]) as find:
+            result = workspace.message_proposal(db, ACTOR,
+                plan('MESSAGE', 'SEND', 'order driver DDO-1042', 'Please call dispatch.'), records.operation)
+        find.assert_called_once_with(db, ORG, 'ORDER', 'DDO-1042')
+        card = result['change']
+        self.assertEqual(card.lines[0].after, 'order DDO-1042’s driver')
+        self.assertEqual(card.body['channel'], 'ORDER_DRIVER')
+        self.assertEqual(card.body['expected_driver_id'], str(route.driver_id))
+        self.assertEqual(card.body['body'], 'Please call dispatch.')
+
+    def test_issue_report_is_prepared_for_one_company_order(self):
+        order = SimpleNamespace(id=uuid4(), number='DDO-1042', status='NEW', booking={'shipper': {'name': 'Acme'}})
+        with patch.object(records, 'find', return_value=[order]) as find:
+            result = changes.prepare(None, ACTOR, plan('ISSUE', 'CREATE', 'DDO-1042', 'Unsafe loading at pickup'))
+        find.assert_called_once_with(None, ORG, 'ORDER', 'DDO-1042')
+        card = result['change']
+        self.assertEqual(card.operation, 'ISSUE.CREATE')
+        self.assertEqual(card.target_id, order.id)
+        self.assertEqual(card.body['kind'], 'UNSAFE')
+        self.assertEqual(card.body['description'], 'Unsafe loading at pickup')
+
+    def test_extra_time_decision_names_stop_and_waits_for_confirmation(self):
+        stop_id = uuid4()
+        order = SimpleNamespace(id=uuid4(), number='DDO-1042', status='COMPLETED', version=5, booking={'shipper': {'name': 'Acme'}},
+            pricing={'extra_time': {'stops': [{'stop_id': str(stop_id), 'stop': 'Pickup 1',
+                'status': 'REVIEW', 'minutes_over': 20, 'amount': '50.00'}]}})
+        with patch.object(records, 'find', return_value=[order]):
+            result = changes.prepare(None, ACTOR, plan('ORDER', 'EXTRA_TIME', 'DDO-1042', 'Waive extra time for Pickup 1'))
+        card = result['change']
+        self.assertEqual(card.operation, 'ORDER.EXTRA_TIME')
+        self.assertEqual(card.body, {'version': 5, 'stop_id': str(stop_id), 'charge': False})
+        self.assertEqual(card.lines[0].after, 'Waived')
+
+    def test_operational_issue_acknowledgement_prepares_a_versioned_card(self):
+        order = SimpleNamespace(id=uuid4(), number='DDO-1042', status='ASSIGNED', booking={'shipper': {'name': 'Acme'}})
+        incident = SimpleNamespace(id=uuid4(), title='Late pickup', kind='LATE_PICKUP', version=3)
+        db = Mock()
+        db.scalars.return_value = [incident]
+        with patch.object(records, 'find', return_value=[order]):
+            result = changes.prepare(db, ACTOR, plan('INCIDENT', 'ACKNOWLEDGE', 'DDO-1042', 'Acknowledge late pickup'))
+        card = result['change']
+        self.assertEqual(card.operation, 'INCIDENT.ACKNOWLEDGE')
+        self.assertEqual(card.target_id, incident.id)
+        self.assertEqual(card.body, {'version': 3})
+
+    def test_request_details_email_waits_for_confirmation(self):
+        row = SimpleNamespace(id=uuid4(), version=4, shipper_id=uuid4(), subject='Delivery request',
+            from_name='Acme', from_address='acme@example.com')
+        with patch.object(records, 'find_requests', return_value=[('EMAIL', row)]):
+            result = workspace.requests(None, ACTOR,
+                plan('REQUEST', 'REQUEST_DETAILS', 'Delivery request'), records.operation)
+        card = result['change']
+        self.assertEqual(card.operation, 'EMAIL_REQUEST.REQUEST_DETAILS')
+        self.assertEqual(card.target_id, row.id)
+        self.assertEqual(card.body, {'version': 4})
 
 
 class DraftingTests(unittest.TestCase):

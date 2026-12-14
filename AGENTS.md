@@ -36,3 +36,5 @@ Shared PostgreSQL with transaction-local organization/customer context, forced R
 ## Testing
 
 Add focused unit/integration tests for tenant isolation, state, concurrency, idempotency, pricing, routing, POD and completion as the change requires; update OpenAPI (`openapi.json`) when the contract changes. A spec, mock or route declaration is not proof of implementation. For documentation-only work, check terminology, links and the diff; don't claim test results.
+
+PostgreSQL tests need `TEST_OWNER_DATABASE_URL` and `TEST_DATABASE_URL`, which are not set locally; do not search for or build them. Run DB-free files with `.venv/bin/python -m unittest tests/<name>_unit.py` (pytest loads `conftest.py` and fails without the URLs), still write the PostgreSQL test the change needs, and report it as not run.

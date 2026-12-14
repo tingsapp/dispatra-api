@@ -72,18 +72,16 @@ class DailyBriefingTests(unittest.TestCase):
         result = search.daily_briefing(db, uuid4(), datetime(2026, 11, 5, 18, tzinfo=timezone.utc))
         self.assertEqual((result.dispatch_mode, result.assigned_by_driver), ('MANUAL', []))
 
-    def test_ai_and_unavailable_keep_authoritative_card(self):
+    def test_opening_briefing_keeps_authoritative_card_without_a_model_call(self):
+        # The card renders the totals and guidance itself; it never showed the model's commentary.
         data = DailyBriefing(day='2026-11-04', time_zone='UTC', evening=False, received=1,
             unassigned=1, assigned=0, in_progress=0, completed=0, open_incidents=0)
         actor = SimpleNamespace(organization_id=uuid4())
-        with patch.object(search, 'daily_briefing', return_value=data), patch.object(provider, 'generate', return_value=GroundedAnswer(message='Review the queue.', references=[])) as generate:
+        with patch.object(search, 'daily_briefing', return_value=data), patch.object(provider, 'generate') as generate:
             reply = service.brief(Mock(), actor)
-            self.assertEqual(reply.briefing, data)
-            self.assertEqual(reply.mode, 'AI')
-            generate.side_effect = provider.Unavailable()
-            reply = service.brief(Mock(), actor)
-            self.assertEqual(reply.briefing, data)
-            self.assertEqual(reply.mode, 'SEARCH')
+        generate.assert_not_called()
+        self.assertEqual(reply.briefing, data)
+        self.assertEqual(reply.mode, 'SEARCH')
 
     def test_live_totals_never_call_the_provider(self):
         data = DailyBriefing(day='2026-11-04', time_zone='UTC', evening=False, received=2,

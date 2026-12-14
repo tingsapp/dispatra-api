@@ -14,6 +14,7 @@ from app.services import audit
 from app.operations import orders
 from app.operations.common import command, record, settings
 from app.operations.models import Order, Route, Driver, Catalog, RateCard
+from app.order_watch.models import Incident
 from app.operations.schemas import Version
 from . import cleanup, drafting, provider, records, workspace
 from .cards import reply, ask, proposal, reference
@@ -106,6 +107,8 @@ def _resolve_order_targets(db, org, term, verb, context, history):
 
 def prepare(db, actor, plan, context=None, history=None):
     """Resolve the record the dispatcher named and draft the change without saving anything."""
+    if plan.entity == 'MESSAGE' and plan.operation == 'SEND':
+        return workspace.message_proposal(db, actor, plan, records.operation, context)
     if plan.entity == 'REQUEST':
         try: return workspace.requests(db, actor, plan, records.operation)
         except drafting.Incomplete as error: return ask(error.problems, 'order')
@@ -119,6 +122,9 @@ def prepare(db, actor, plan, context=None, history=None):
     noun = records.NOUNS[entity]
     try:
         if name == 'ORDER.CREATE': return new_order(db, actor, plan, op)
+        if name == 'ISSUE.CREATE': return report_issue(db, actor, name, op, plan, context)
+        if name == 'ORDER.EXTRA_TIME': return decide_extra_time(db, actor, name, op, plan, context)
+        if name == 'INCIDENT.ACKNOWLEDGE': return acknowledge_incident(db, actor, name, op, plan, context)
         if verb == 'CREATE': return create(db, actor, entity, name, op, plan)
         if entity == 'SETTINGS': return update(db, actor, entity, name, op, plan, settings(db, actor)[0], 'company settings')
         if entity == 'NOTIFICATION': return cleanup.notifications(db, actor, name, op)
@@ -411,6 +417,76 @@ def unassign(db, actor, name, op, order):
     return proposal(name, op, f'order {order.number}', {'version': order.version}, lines, order.id, refs)
 
 
+def _one_order_for_action(db, actor, plan, context):
+    term = plan.target.strip()
+    found = records.find(db, actor.organization_id, 'ORDER', term) if term else (
+        [selected] if (selected := _selected_row(db, actor.organization_id, 'ORDER', context)) else [])
+    if len(found) != 1:
+        return None, reply('Which order? Tell me its number.' if not found and not term else
+            f'I couldn’t find an order matching “{term}”.' if not found else
+            f'More than one order matches “{term}”. Which one?',
+            [ref for row in found for ref in reference('ORDER', row)])
+    return found[0], None
+
+
+def report_issue(db, actor, name, op, plan, context=None):
+    order, problem = _one_order_for_action(db, actor, plan, context)
+    if problem: return problem
+    if order.status in {'COMPLETED', 'CANCELLED'}:
+        return reply(f'Order {order.number} is closed. New issues can only be reported on open orders.', reference('ORDER', order))
+    description = plan.request.strip()
+    if len(description) < 10: return reply('What happened on this order? Describe the problem before I prepare the report.', reference('ORDER', order))
+    if len(description) > 2000: return reply('The issue details are too long. Please shorten them to 2,000 characters.', reference('ORDER', order))
+    kinds = (('wrong address', 'WRONG_ADDRESS'), ('unsafe', 'UNSAFE'), ('failed pickup', 'FAILED_PICKUP'),
+        ('failed delivery', 'FAILED_DELIVERY'), ('short load', 'SHORT_LOAD'), ('vehicle', 'VEHICLE'))
+    kind = next((code for phrase, code in kinds if phrase in description.lower()), 'OTHER')
+    body = op.body.model_validate({'kind': kind, 'description': description}).model_dump(mode='json')
+    return proposal(name, op, f'order {order.number}', body,
+        [{'field': 'Problem', 'after': kind.replace('_', ' ').title()}, {'field': 'Details', 'after': description}],
+        order.id, reference('ORDER', order))
+
+
+def acknowledge_incident(db, actor, name, op, plan, context=None):
+    order, problem = _one_order_for_action(db, actor, plan, context)
+    if problem: return problem
+    rows = list(db.scalars(select(Incident).where(Incident.organization_id == actor.organization_id,
+        Incident.order_id == order.id, Incident.status == 'OPEN').order_by(Incident.created_at.desc()).limit(20)))
+    if not rows: return reply(f'Order {order.number} has no open operational issues to acknowledge.', reference('ORDER', order))
+    if len(rows) > 1:
+        named = [row for row in rows if row.title.lower() in plan.request.lower() or row.kind.replace('_', ' ').lower() in plan.request.lower()]
+        if len(named) != 1:
+            return reply('Which operational issue on this order? ' + ', '.join(row.title for row in rows[:5]), reference('ORDER', order))
+        rows = named
+    row = rows[0]
+    body = {'version': row.version}
+    return proposal(name, op, f'{row.title} on order {order.number}', body,
+        [{'field': 'Operational issue', 'after': row.title}, {'field': 'Status', 'before': 'Open', 'after': 'Acknowledged'}],
+        row.id, reference('ORDER', order))
+
+
+def decide_extra_time(db, actor, name, op, plan, context=None):
+    order, problem = _one_order_for_action(db, actor, plan, context)
+    if problem: return problem
+    stops = ((order.pricing or {}).get('extra_time') or {}).get('stops', [])
+    if order.status != 'COMPLETED' or not stops:
+        return reply(f'Order {order.number} has no completed extra time to review.', reference('ORDER', order))
+    request = plan.request.lower()
+    charge = False if re.search(r'\b(waive|forgive|remove|do not charge|don.t charge|dont charge|not charge|without charging)\b', request) else (
+        True if re.search(r'\b(charge|bill)\b', request) else None)
+    if charge is None: return reply('Should I charge or waive the extra time?', reference('ORDER', order))
+    matches = [stop for stop in stops if str(stop.get('stop', '')).lower() in request] if len(stops) > 1 else stops
+    if len(matches) != 1:
+        return reply('Which stop’s extra time? ' + ', '.join(str(stop.get('stop', 'Stop')) for stop in stops),
+            reference('ORDER', order))
+    stop = matches[0]
+    body = op.body.model_validate({'version': order.version, 'stop_id': stop['stop_id'], 'charge': charge}).model_dump(mode='json')
+    after = 'Charged' if charge else 'Waived'
+    return proposal(name, op, f'{stop["stop"]} on order {order.number}', body,
+        [{'field': 'Extra time', 'before': str(stop['status']).title(), 'after': after},
+            {'field': 'Minutes over', 'after': str(stop.get('minutes_over', 0))},
+            {'field': 'Amount', 'after': str(stop.get('amount', 0))}], order.id, reference('ORDER', order))
+
+
 def resolve_issue(db, actor, name, op, plan, context=None):
     term = plan.target.strip()
     if not term:
@@ -442,7 +518,8 @@ def confirm(db, actor, data, key):
     entity, op = records.named(data.operation)
     if op is None: raise HTTPException(422, 'This change can’t be made from chat.')
     verb = data.operation.split('.')[1]
-    if (data.target_id is None) != (verb == 'CREATE' or op.whole): raise HTTPException(422, 'This change needs the record it applies to.')
+    targetless_create = verb == 'CREATE' and entity != 'ISSUE'
+    if (data.target_id is None) != (targetless_create or op.whole): raise HTTPException(422, 'This change needs the record it applies to.')
     if any(data.body.get(secret) is not None for secret in workspace.SECRETS):
         raise HTTPException(422, 'Passwords, keys and secrets can’t be set from chat. Enter them in Integrations.')
     try: body = op.body.model_validate(data.body)

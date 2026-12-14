@@ -7,16 +7,24 @@ from app.operations.schemas import OrderUpdate
 Kind = Literal['ORDER', 'DRIVER', 'VEHICLE', 'SHIPPER']
 Status = Literal['NEW', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']
 # Company records chat may change; `records.OPERATIONS` lists the allowed entity/operation pairs.
-Entity = Literal['NONE', 'ORDER', 'SHIPPER', 'DRIVER', 'VEHICLE', 'ISSUE', 'SERVICE', 'ACCESSORIAL', 'VEHICLE_TYPE', 'PACKAGE_TYPE',
+Entity = Literal['NONE', 'ORDER', 'SHIPPER', 'DRIVER', 'VEHICLE', 'MESSAGE', 'ISSUE', 'INCIDENT', 'SERVICE', 'ACCESSORIAL', 'VEHICLE_TYPE', 'PACKAGE_TYPE',
     'RATE_CARD', 'SETTINGS', 'NOTIFICATION', 'ALERT', 'REQUEST', 'QUOTE', 'TMS', 'MAILBOX', 'CONNECTOR']
-Operation = Literal['NONE', 'CREATE', 'UPDATE', 'DELETE', 'CANCEL', 'COMPLETE', 'UNASSIGN', 'RESOLVE', 'RESOLVE_ALL', 'READ_ALL',
-    'DELETE_ALL', 'CLEAR_ALL', 'DISCARD', 'DISCARD_ALL', 'RETRY', 'LINK_SHIPPER', 'CREATE_ORDER', 'SEND', 'RESET_PASSWORD', 'SYNC',
+Operation = Literal['NONE', 'CREATE', 'UPDATE', 'DELETE', 'CANCEL', 'COMPLETE', 'UNASSIGN', 'EXTRA_TIME', 'ACKNOWLEDGE', 'RESOLVE', 'RESOLVE_ALL', 'READ_ALL',
+    'DELETE_ALL', 'CLEAR_ALL', 'DISCARD', 'DISCARD_ALL', 'RETRY', 'LINK_SHIPPER', 'CREATE_ORDER', 'REQUEST_DETAILS', 'SEND', 'RESET_PASSWORD', 'SYNC',
     'DISCONNECT', 'RESTORE']
 
 
 class NoFields(BaseModel):
     """Request body of a chat change that needs no values, such as marking every notification read."""
     model_config = ConfigDict(extra='forbid')
+
+
+class AssistantSendMessage(BaseModel):
+    """A reviewable dispatcher message; the destination is resolved and checked again on confirmation."""
+    model_config = ConfigDict(extra='forbid')
+    channel: Literal['DRIVER', 'SHIPPER', 'ORDER_DRIVER', 'ORDER_SHIPPER', 'ADMIN']
+    body: str = Field(min_length=1, max_length=2000)
+    expected_driver_id: UUID | None = None
 
 
 class HiddenWarning(BaseModel):
@@ -128,7 +136,7 @@ class SearchPlan(BaseModel):
     # ASSIGN only when the dispatcher's latest message asks to give an Order to a driver; the server resolves and checks both.
     # CHANGE asks for a workspace change listed in `records.OPERATIONS` (or REQUEST); the server drafts and checks it.
     # No defaults: provider structured outputs require every field.
-    action: Literal['NONE', 'ASSIGN', 'CHANGE']
+    action: Literal['NONE', 'ASSIGN', 'CHANGE', 'HANDOFF']
     order_number: str = Field(max_length=60)
     driver: str = Field(max_length=120)
     entity: Entity
@@ -257,10 +265,17 @@ class AssistantChangeResult(BaseModel):
     initial_password: str | None = None
 
 
+class AssistantHandoff(BaseModel):
+    """A reviewed route to a secure workspace form; the assistant does not receive its sensitive fields."""
+    destination: Literal['profile', 'subscription', 'integrations', 'orders', 'settings']
+    label: str
+
+
 class AssistantReply(BaseModel):
     briefing: DailyBriefing | None = None
     action: AssistantAction | None = None
     change: AssistantChange | None = None
+    handoff: AssistantHandoff | None = None
     message: str
     references: list[AssistantReference]
     mode: Literal['AI', 'SEARCH']

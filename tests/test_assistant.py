@@ -6,8 +6,10 @@ from sqlalchemy.orm import Session
 from app.main import app
 from app.assistant import provider
 from app.assistant.schemas import SearchPlan, GroundedAnswer
-from app.operations.models import Driver
+from app.assistant.service import compact_context
+from app.operations.models import Driver, Issue
 from app.agents.models import AgentRun, AgentLog
+from app.chat.models import Message
 from conftest import login, owner_engine, HEADERS
 from test_manual_operations import setup, new_order
 
@@ -99,15 +101,39 @@ def test_chat_monitor_keeps_a_live_request_visible_when_a_later_request_finished
 
 def test_count_only_queries_keep_exact_matching_totals_without_contact_records(client, accounts, monkeypatch):
     def generate(schema, instructions, messages):
-        if schema is SearchPlan: return SearchPlan(include_records=False, query='ABC', kinds=['SHIPPER'], order_statuses=[], action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
-        facts=json.loads(messages[-1]['content'].split('\n',1)[1])
-        assert facts['matched_counts']['SHIPPER']==2 and facts['records']==[]
-        assert 'email' not in json.dumps(facts) and 'phone' not in json.dumps(facts)
-        return GroundedAnswer(message='Two matching shippers.',references=[])
+        assert schema is SearchPlan, 'a count must not call the answer model'
+        return SearchPlan(include_records=False, query='ABC', kinds=['SHIPPER'], order_statuses=[], action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
     monkeypatch.setattr(provider,'generate',generate)
     result=client.post(ROOT,json={'message':'How many ABC shippers do we have?'})
     assert result.status_code==200, result.text
-    assert result.json()['message']=='Two matching shippers.' and result.json()['references']==[]
+    assert result.json()['message']=='There are 2 shippers matching “ABC”.' and result.json()['references']==[]
+
+
+def test_simple_inventory_uses_scoped_records_without_model_calls(client, setup, monkeypatch):
+    order = new_order(setup)
+    monkeypatch.setattr(provider, 'generate', lambda *args: (_ for _ in ()).throw(AssertionError('simple inventory called AI')))
+    listed = client.post(ROOT, json={'message': 'List all orders', 'history': [{'role': 'assistant', 'content': 'Today’s briefing is ready.'}]})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()['references'][0]['id'] == order['id']
+    assert listed.json()['mode'] == 'SEARCH'
+    counted = client.post(ROOT, json={'message': 'How many orders do we have?'})
+    assert counted.status_code == 200, counted.text
+    assert counted.json()['message'] == 'There is 1 order.'
+    assert counted.json()['references'] == []
+    filtered = client.post(ROOT, json={'message': 'List all unassigned orders'})
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()['references'][0]['id'] == order['id']
+    assert 'unassigned order' in filtered.json()['message']
+
+
+def test_named_record_answer_omits_unrelated_catalog_but_keeps_it_for_pricing():
+    plan = SearchPlan(include_records=True, query='ORD-1042', kinds=['ORDER'], order_statuses=[],
+        action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
+    snapshot = {'order_diagnosis': {'status': 'NEW'}, 'config': {'rate_cards': ['large']},
+        'integrations': {'external_tms': True}, 'today': {'received': 1}}
+    concise = compact_context(snapshot, plan, 'Where is order ORD-1042?')
+    assert concise == {'order_diagnosis': {'status': 'NEW'}, 'today': {'received': 1}}
+    assert compact_context(snapshot, plan, 'What is the price of ORD-1042?') == snapshot
 
 
 def test_chat_assignment_is_proposed_then_saved_only_on_dispatcher_confirmation(client, setup, monkeypatch):
@@ -143,3 +169,54 @@ def test_confirmed_bulk_chat_changes_save_with_the_dispatcher_as_audit_record(cl
         rows = db.execute(text("SELECT a.entity_id, u.role FROM audit_events a JOIN users u ON u.id = a.entity_id "
             "WHERE a.action = 'assistant.change_confirmed'")).all()
     assert len(rows) == 2 and {role for _, role in rows} == {'DISPATCHER'}
+
+
+def test_dispatcher_message_is_sent_only_after_review_card_confirmation(client, setup, monkeypatch):
+    from conftest import post
+    def plan(schema, *_):
+        assert schema is SearchPlan
+        return SearchPlan(include_records=False, query='', kinds=[], order_statuses=[], action='CHANGE',
+            order_number='', driver='', entity='MESSAGE', operation='SEND',
+            target='driver Dana Driver', request='Please call dispatch.')
+    monkeypatch.setattr(provider, 'generate', plan)
+    prepared = post(client, ROOT, {'message': 'Send Dana Driver: Please call dispatch.'})
+    assert prepared.status_code == 200, prepared.text
+    change = prepared.json()['change']
+    assert change['operation'] == 'MESSAGE.SEND'
+    assert change['body']['body'] == 'Please call dispatch.'
+    with Session(owner_engine) as db:
+        assert not db.scalar(select(Message.id).where(Message.body == 'Please call dispatch.'))
+    confirmed = post(client, ROOT.replace('/messages', '/actions/change'),
+        {'operation': change['operation'], 'target_id': change['target_id'], 'body': change['body']})
+    assert confirmed.status_code == 200, confirmed.text
+    with Session(owner_engine) as db:
+        assert db.scalar(select(Message.id).where(Message.body == 'Please call dispatch.'))
+
+
+def test_secure_handoff_skips_provider_and_returns_form(client, monkeypatch):
+    monkeypatch.setattr(provider, 'generate', lambda *args: (_ for _ in ()).throw(AssertionError('sensitive request reached model')))
+    response = client.post(ROOT, json={'message': 'Change my password'})
+    assert response.status_code == 200, response.text
+    assert response.json()['handoff'] == {'destination': 'profile', 'label': 'Security and account deletion'}
+    assert response.json()['change'] is None
+
+
+def test_report_issue_is_created_only_after_confirming_card(client, setup, monkeypatch):
+    from conftest import post
+    order = new_order(setup)
+    monkeypatch.setattr(provider, 'generate', lambda schema, *_: SearchPlan(include_records=False, query='', kinds=[],
+        order_statuses=[], action='CHANGE', order_number='', driver='', entity='ISSUE', operation='CREATE',
+        target=order['number'], request='Unsafe loading at pickup'))
+    prepared = client.post(ROOT, json={'message': f'Report unsafe loading on {order["number"]}'})
+    assert prepared.status_code == 200, prepared.text
+    change = prepared.json()['change']
+    assert change['operation'] == 'ISSUE.CREATE'
+    with Session(owner_engine) as db:
+        assert not db.scalar(select(Issue.id).where(Issue.order_id == UUID(order['id']),
+            Issue.description == 'Unsafe loading at pickup'))
+    done = post(client, ROOT.replace('/messages', '/actions/change'),
+        {'operation': change['operation'], 'target_id': change['target_id'], 'body': change['body']})
+    assert done.status_code == 200, done.text
+    with Session(owner_engine) as db:
+        assert db.scalar(select(Issue.id).where(Issue.order_id == UUID(order['id']),
+            Issue.description == 'Unsafe loading at pickup'))

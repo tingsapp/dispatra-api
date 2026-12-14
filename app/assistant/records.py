@@ -1,6 +1,6 @@
 """What dispatcher chat may change. Each entry is an existing workspace command with its request schema, so a confirmed
-chat change runs the same authorization, validation, idempotency, audit and events as the workspace form. Records outside
-this table (dispatcher accounts, company billing) cannot be reached from chat. Deleting an order, shipper, driver or vehicle,
+chat change runs the same authorization, validation, idempotency, audit and events as the workspace form. Actions outside
+this table cannot be reached from chat. Deleting an order, shipper, driver or vehicle,
 even "permanently", archives it so its history stays. New passwords are generated on confirmation; integration secrets never pass through chat."""
 import importlib
 import re
@@ -13,19 +13,24 @@ from app.operations import orders, directory, archive, dispatch, issues
 from app.operations.common import settings
 from app.operations.models import Order, Shipper, Driver, Vehicle, Catalog, RateCard, Issue
 from app.operations.schemas import (Booking, OrderUpdate, Version, RouteCommand, IssueResolve, IssueBatch, ShipperData, ShipperUpdate,
-    DriverData, DriverUpdate, VehicleData, VehicleUpdate, CatalogCreate, CatalogUpdate, RateCreate, RateUpdate, SettingsUpdate)
+    DriverData, DriverUpdate, VehicleData, VehicleUpdate, CatalogCreate, CatalogUpdate, RateCreate, RateUpdate, SettingsUpdate,
+    IssueInput, ExtraTimeDecision)
 from app.intake.models import EmailIntake, MailboxConnection
 from app.intake.schemas import IntakeVersion, IntakeShipper, IntakeOrder, MailboxInput
 from app.integrations.models import TmsInbox, TmsConnection
 from app.integrations.schemas import TmsInput
 from app.operations.schemas import QuoteSend
-from .schemas import NoFields, AlertClear, RequestBatch, ConnectorChange, OrderBatchUpdate, OrderBatchClose
+from app.order_watch import commands as watch_commands
+from app.order_watch.schemas import Acknowledge
+from .schemas import NoFields, AlertClear, RequestBatch, ConnectorChange, OrderBatchUpdate, OrderBatchClose, AssistantSendMessage
 from .search import pattern
 
 CHOICES = 5
 BATCH = 200  # most issues one chat confirmation resolves; IssueBatch accepts no more
 CATALOG = {'SERVICE': 'service level', 'ACCESSORIAL': 'additional service', 'VEHICLE_TYPE': 'vehicle type', 'PACKAGE_TYPE': 'package type'}
 NOUNS = {'ORDER': 'order', 'SHIPPER': 'shipper', 'DRIVER': 'driver', 'VEHICLE': 'vehicle', 'ISSUE': 'issue',
+    'INCIDENT': 'operational issue',
+    'MESSAGE': 'message',
     'RATE_CARD': 'rate card', 'SETTINGS': 'company settings', 'NOTIFICATION': 'notification', 'ALERT': 'alert',
     'REQUEST': 'incoming request', 'EMAIL_REQUEST': 'email request', 'TMS_REQUEST': 'TMS order', 'QUOTE': 'quote',
     'TMS': 'TMS connection', 'MAILBOX': 'order mailbox', 'CONNECTOR': 'connector', **CATALOG}
@@ -61,6 +66,9 @@ def _directory(save, archive_command, create, update):
 
 
 OPERATIONS = {
+    'MESSAGE': {'SEND': Operation('Send', AssistantSendMessage,
+        later('app.assistant.workspace', 'send_message', 'db', 'actor', 'target', 'body', 'key'),
+        title='Send message', past='sent')},
     'ORDER': {'CREATE': Operation('Create', Booking, lambda db, a, t, b, k: orders.create_order(db, a, b, k), True),
         'UPDATE': Operation('Edit', OrderUpdate, orders.update_order, True),
         'UPDATE_MANY': Operation('Edit', OrderBatchUpdate, later('app.assistant.changes', 'run_order_batch_update', 'db', 'actor', 'body', 'key'),
@@ -77,6 +85,9 @@ OPERATIONS = {
         'COMPLETE': Operation('Complete', Version, orders.complete_order, destructive=True),
         'COMPLETE_MANY': Operation('Complete', OrderBatchClose, later('app.assistant.changes', 'run_order_batch_complete', 'db', 'actor', 'body', 'key'),
             destructive=True, title='Complete orders', whole=True, past='completed'),
+        'EXTRA_TIME': Operation('Decide extra time for', ExtraTimeDecision,
+            later('app.operations.pricing', 'decide_extra_time', 'db', 'actor', 'target', 'body', 'key'),
+            title='Review extra time', past='updated'),
         'UNASSIGN': Operation('Unassign', Version, dispatch.unassign_order),
         # A driver's whole planned Route ("unassign Alex's orders"); the target is the Route.
         'UNASSIGN_ROUTE': Operation('Unassign', RouteCommand, dispatch.release)},
@@ -87,8 +98,11 @@ OPERATIONS = {
         'RESET_PASSWORD': Operation('Reset password for', Version, later('app.assistant.workspace', 'reset_driver', 'db', 'actor', 'target', 'key'),
             past='given a new password')},
     'VEHICLE': _directory(directory.save_vehicle, archive.archive_vehicle, VehicleData, VehicleUpdate),
-    'ISSUE': {'RESOLVE': Operation('Resolve', IssueResolve, issues.resolve, True),
+    'ISSUE': {'CREATE': Operation('Report', IssueInput, issues.report, title='Report issue', past='reported'),
+        'RESOLVE': Operation('Resolve', IssueResolve, issues.resolve, True),
         'RESOLVE_ALL': Operation('Resolve', IssueBatch, lambda db, a, t, b, k: issues.resolve_many(db, a, b, k), title='Resolve open issues', whole=True)},
+    'INCIDENT': {'ACKNOWLEDGE': Operation('Acknowledge', Acknowledge, watch_commands.acknowledge,
+        title='Acknowledge operational issue', past='acknowledged')},
     'NOTIFICATION': {'READ_ALL': Operation('Mark read', NoFields, lambda db, a, t, b, k: mark_all_read(db, a, k), title='Mark all notifications read', whole=True),
         'DELETE_ALL': Operation('Delete', NoFields, lambda db, a, t, b, k: delete_all(db, a, k), destructive=True, title='Delete all notifications', whole=True)},
     'ALERT': {'CLEAR_ALL': Operation('Clear', AlertClear, later('app.assistant.cleanup', 'run_clear', 'db', 'actor', 'body', 'key'),
@@ -101,6 +115,9 @@ OPERATIONS = {
             past='sent back to the Order agent'),
         'LINK_SHIPPER': Operation('Link shipper to', IntakeShipper, later('app.intake.routes', 'link_shipper', 'slug', 'target', 'body', 'db', 'key', 'actor'),
             past='linked and being read again'),
+        'REQUEST_DETAILS': Operation('Request details for', IntakeVersion,
+            later('app.intake.routes', 'request_draft_details', 'slug', 'target', 'body', 'db', 'key', 'actor'),
+            title='Request order details', past='sent to the shipper'),
         'CREATE_ORDER': Operation('Create order from', IntakeOrder, later('app.intake.routes', 'create_order', 'slug', 'target', 'body', 'db', 'key', 'actor'),
             past='turned into an order')},
     'TMS_REQUEST': {

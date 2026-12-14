@@ -55,6 +55,11 @@ def sample_candidate(name='Naqib'):
 
 
 class OperatingHoursAndScheduleTests(unittest.TestCase):
+    def setUp(self):
+        clock = patch('app.dispatch.candidates.now', return_value=datetime(2026, 11, 30, 10, 55, tzinfo=timezone.utc))
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def test_dto_8371_closed_before_opening_hours_explains_exact_pause_and_resume(self):
         observed = datetime(2026, 11, 30, 10, 55, tzinfo=timezone.utc)  # 2:55 AM PST
         config = make_config(dispatch_mode='AUTO', tz='America/Vancouver', start='06:00', end='19:00')
@@ -112,6 +117,11 @@ class OperatingHoursAndScheduleTests(unittest.TestCase):
 
 
 class DecisionWorkerAndProblemsTests(unittest.TestCase):
+    def setUp(self):
+        clock = patch('app.dispatch.candidates.now', return_value=datetime(2026, 11, 30, 10, 55, tzinfo=timezone.utc))
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def test_road_verified_refusal_and_retry_cooldown_explained(self):
         observed = datetime(2026, 11, 30, 18, 0, tzinfo=timezone.utc)  # Mon 10:00 AM PST (open)
         config = make_config(dispatch_mode='AUTO')

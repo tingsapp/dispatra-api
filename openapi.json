@@ -32975,6 +32975,32 @@
         "title": "AssistantContext",
         "description": "Optional Monitor selection hints sent by the client; always re-verified inside the caller's company."
       },
+      "AssistantHandoff": {
+        "properties": {
+          "destination": {
+            "type": "string",
+            "enum": [
+              "profile",
+              "subscription",
+              "integrations",
+              "orders",
+              "settings"
+            ],
+            "title": "Destination"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "destination",
+          "label"
+        ],
+        "title": "AssistantHandoff",
+        "description": "A reviewed route to a secure workspace form; the assistant does not receive its sensitive fields."
+      },
       "AssistantReference": {
         "properties": {
           "key": {
@@ -33062,6 +33088,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/AssistantChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantHandoff"
               },
               {
                 "type": "null"
