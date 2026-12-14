@@ -5,7 +5,7 @@ coordinates when it is available, but a temporary lookup failure must not make a
 unprocessable. The result is validated by the same `Booking` schema the portals use.
 """
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -27,8 +27,12 @@ def postal(value):
     return regions.postal(value)
 
 
+DAY = re.compile(r'\s*\d{4}-\d{2}-\d{2}\s*')
+
+
 def moment(value, zone):
-    if not value: return None
+    """A date and time; a bare date is no time (never midnight)."""
+    if not value or DAY.fullmatch(value): return None
     try: parsed = datetime.fromisoformat(value)
     except ValueError: return None
     return (parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)).isoformat()
@@ -127,7 +131,17 @@ def address(stop, number, context, verify, missing):
     return {'text': text, 'city': city, 'province': code, 'postal_code': zip_code, 'country': country}
 
 
-def build(extraction, context, verify):
+def ready_when_placed(extraction, service, context, zone, now):
+    """Like the order form: a service without a time window (Same-Day, Direct) books an order with no pickup time as ready
+    when it is placed (the next minute), unless the email asks for another day."""
+    offered = next((s for s in context['services'] if s['id'] == service), None)
+    if not offered or offered.get('window_hours'): return None
+    day = next((value.strip() for value in (extraction.scheduled_at, extraction.pickup_date) if value and DAY.fullmatch(value)), None)
+    ready = (now or datetime.now(timezone.utc)).astimezone(zone).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    return ready.isoformat() if day in (None, ready.date().isoformat()) else None
+
+
+def build(extraction, context, verify, now=None):
     """Return (draft, missing). `draft` is a JSON Booking body; it is complete only when `missing` is empty.
     Without a matched Shipper (`context['shipper']` is None) the draft has no Shipper and no warehouse pickup address."""
     zone, missing = ZoneInfo(context['time_zone']), []
@@ -147,7 +161,8 @@ def build(extraction, context, verify):
     dropoffs = [s for s in stops if s['kind'] == 'DROPOFF']
     if not pickups: missing.append('Pickup address')
     if not dropoffs: missing.append('Delivery address')
-    scheduled = moment(extraction.scheduled_at, zone) or next((s['window_start'] for s in pickups if s['window_start']), None)
+    scheduled = (moment(extraction.scheduled_at, zone) or next((s['window_start'] for s in pickups if s['window_start']), None)
+        or ready_when_placed(extraction, service, context, zone, now))
     if scheduled is None: missing.append('Pickup date and time')
     items = []
     for number, item in enumerate(extraction.items, 1):

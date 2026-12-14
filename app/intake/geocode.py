@@ -1,5 +1,6 @@
 """Resolve an emailed Canada/US street/city with one precise Google match. Supplied postal codes
-must agree; missing province/postal code comes from the map, never a guess."""
+must agree (a Canadian code within the same forward sortation area keeps the sender's code); missing
+province/postal code comes from the map, never a guess."""
 import json
 import os
 import re
@@ -35,6 +36,23 @@ def _same_postal(resolved, supplied):
     return left == right or (left[:5].isdigit() and left[:5] == right[:5])
 
 
+def _same_area(resolved, supplied):
+    """Two Canadian codes in one forward sortation area (V7A 4E7 / V7A 4E8): the map's last three characters
+    are often off for a unit or a new building, while the civic number and city still fix the place."""
+    left, right = regions.postal(resolved, 'CA'), regions.postal(supplied, 'CA')
+    return bool(left and right and left[:3] == right[:3])
+
+
+def civic(text):
+    """Street numbers the map may report for an address: "110-11388 No. 5 Rd", "#110 - 11388 ..." and "Unit 110, 11388 ..."
+    put the unit first, so the civic number is 11388 (or the whole hyphenated number, as in Queens, NY)."""
+    if match := re.match(r'\s*(?:(?:unit|suite|ste|apt|apartment|#)\.?\s*)?([0-9]+[A-Za-z]?)\s*-\s*(\d+)\b', text, re.I):
+        return {match[2], f'{match[1]}-{match[2]}'}
+    if match := re.match(r'\s*(?:unit|suite|ste|apt|apartment|#)\.?\s*[0-9A-Za-z]+\s*,?\s+(\d+)\b', text, re.I): return {match[1]}
+    if match := re.match(r'\s*(\d+)\b', text): return {match[1]}
+    return None
+
+
 def _country(postal_code):
     return regions.country(postal_code=postal_code)
 
@@ -53,8 +71,10 @@ def _one(candidates):
 
 def _candidate(*, text, postal_code, number, formatted, city, province, postal, street_number, country, latitude, longitude):
     if country not in COUNTRIES or not postal or not city or not province or not street_number: return None
-    if postal_code and not _same_postal(postal, postal_code): return None
-    if number and street_number != number[1]: return None
+    if postal_code and not _same_postal(postal, postal_code):
+        if not _same_area(postal, postal_code): return None
+        formatted, postal = text, regions.postal(postal_code, 'CA')
+    if number and street_number not in number: return None
     if not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float)): return None
     return {'text': (formatted or text)[:500], 'latitude': latitude, 'longitude': longitude,
         'city': city, 'province': province, 'postal_code': postal, 'country': country}
@@ -67,7 +87,7 @@ def _geocoding(text, postal_code, key):
             result = json.loads(response.read(1_000_000))
     except (OSError, ValueError): return None
     candidates = []
-    number = re.match(r'\s*(\d+)\b', text)
+    number = civic(text)
     for match in result.get('results', []) if result.get('status') == 'OK' else []:
         geometry = match.get('geometry', {})
         parts = match.get('address_components', [])
@@ -100,7 +120,7 @@ def _places(text, postal_code, key):
         with urllib.request.urlopen(request, timeout=15) as response:
             result = json.loads(response.read(1_000_000))
     except (OSError, ValueError): return None
-    number = re.match(r'\s*(\d+)\b', text)
+    number = civic(text)
     candidates = []
     for match in result.get('places', []):
         parts = match.get('addressComponents', [])

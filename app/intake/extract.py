@@ -18,7 +18,8 @@ Report only facts stated or clearly implied in the email. Use null for anything 
 weights, dimensions, quantities or times. Keep units as written and report them in the unit fields.
 Resolve relative dates such as "tomorrow at 9" against received_at_company_local, in the company time zone.
 For ordinary local times return ISO 8601 WITHOUT an offset (YYYY-MM-DDTHH:MM:SS); the application attaches the company's actual time-zone offset. Never guess a UTC offset or daylight-saving rule. Include an offset only when the email explicitly supplies a numeric offset or UTC time.
-A pickup "at 2pm" is window_start and scheduled_at at 14:00. "Delivered before 5pm, location closes at 5" is a hard drop-off window_end at 17:00 on the delivery date; do not shift or extend either time.
+A pickup "at 2pm" is window_start and scheduled_at at 14:00. When the email gives a pickup date but no time, leave scheduled_at and window_start null and put the date in pickup_date; never use midnight or invent a time.
+A missing time, contact, phone or other detail is never a review reason: the application lists missing facts itself, and Same-Day or Direct service needs no pickup time. "Delivered before 5pm, location closes at 5" is a hard drop-off window_end at 17:00 on the delivery date; do not shift or extend either time.
 A pickup has only a ready time: its window_end is always null. Put a pickup's closing or latest time in that stop's instructions instead (for example "Closes at 11:00").
 A pickup explicitly "from our warehouse" or "from us" uses the Shipper's warehouse: set use_shipper_warehouse true and address null. If no pickup location is given, leave it missing; do not assume the warehouse.
 Choose service and accessorials only from the supplied catalogue codes. Carefully identify EVERY requested additional service, including liftgate, inside delivery, helper, appointment, residential delivery, tailgate, and other catalogue-described requirements. Understand ordinary wording and typos (for example "lifgate" means liftgate and "directly, urgent" can describe Direct). Match the requested meaning to one unambiguous catalogue option; if ambiguous, report a review reason rather than choosing. Do not discard a request merely because it is misspelled.
@@ -88,6 +89,7 @@ class Extraction(BaseModel):
     vehicle_type: str | None
     accessorials: list[str] = Field(default_factory=list, description='Requested additional services, using the supplied catalogue codes')
     scheduled_at: str | None = Field(description='Requested pickup date and time, ISO 8601 company-local wall time without offset unless explicitly supplied in email')
+    pickup_date: str | None = Field(default=None, description='Requested pickup date (YYYY-MM-DD) when the email gives a date without a time')
     stops: list[ExtractedStop]
     items: list[ExtractedItem]
     reference: str | None = Field(description="The Shipper's own reference or PO number")
