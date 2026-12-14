@@ -5,7 +5,7 @@ coordinates when it is available, but a temporary lookup failure must not make a
 unprocessable. The result is validated by the same `Booking` schema the portals use.
 """
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -131,14 +131,22 @@ def address(stop, number, context, verify, missing):
     return {'text': text, 'city': city, 'province': code, 'postal_code': zip_code, 'country': country}
 
 
-def ready_when_placed(extraction, service, context, zone, now):
-    """Like the order form: a service without a time window (Same-Day, Direct) books an order with no pickup time as ready
-    when it is placed (the next minute), unless the email asks for another day."""
+SAME_DAY_PICKUP = time(7)  # The order form's default pickup time for a date picked without one (client SAME_DAY_PICKUP).
+
+
+def untimed_pickup(extraction, service, context, zone, now):
+    """Like the order form, a service without a time window (Same-Day, Direct) needs no pickup time: with no date the order is
+    ready when it is placed (the next minute); a date alone means 07:00 that day, or the next minute once 07:00 has passed.
+    A past date stays missing."""
     offered = next((s for s in context['services'] if s['id'] == service), None)
     if not offered or offered.get('window_hours'): return None
-    day = next((value.strip() for value in (extraction.scheduled_at, extraction.pickup_date) if value and DAY.fullmatch(value)), None)
     ready = (now or datetime.now(timezone.utc)).astimezone(zone).replace(second=0, microsecond=0) + timedelta(minutes=1)
-    return ready.isoformat() if day in (None, ready.date().isoformat()) else None
+    day = next((value.strip() for value in (extraction.scheduled_at, extraction.pickup_date) if value and DAY.fullmatch(value)), None)
+    if day is None: return ready.isoformat()
+    try: requested = datetime.combine(date.fromisoformat(day), SAME_DAY_PICKUP, zone)
+    except ValueError: return None
+    if requested.date() < ready.date(): return None
+    return max(requested, ready).isoformat()
 
 
 def build(extraction, context, verify, now=None):
@@ -162,7 +170,7 @@ def build(extraction, context, verify, now=None):
     if not pickups: missing.append('Pickup address')
     if not dropoffs: missing.append('Delivery address')
     scheduled = (moment(extraction.scheduled_at, zone) or next((s['window_start'] for s in pickups if s['window_start']), None)
-        or ready_when_placed(extraction, service, context, zone, now))
+        or untimed_pickup(extraction, service, context, zone, now))
     if scheduled is None: missing.append('Pickup date and time')
     items = []
     for number, item in enumerate(extraction.items, 1):

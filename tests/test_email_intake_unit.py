@@ -1,4 +1,4 @@
-"""Email intake without a database: unit-first civic numbers, same-area postal codes and Same-Day pickups with no time."""
+"""Email intake without a database: unit-first civic numbers, same-area postal codes and Same-Day and Direct pickups with no time."""
 import unittest
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -79,8 +79,18 @@ class PickupTime(unittest.TestCase):
         draft, missing = booking.build(facts(scheduled_at='2026-12-14', pickup_date=None), CONTEXT, located, now=NOW)
         self.assertEqual((missing, instant(draft['scheduled_at'])), ([], PLACED))
 
-    def test_another_day_or_a_service_window_still_needs_a_pickup_time(self):
-        _, missing = booking.build(facts(pickup_date='2026-12-16'), CONTEXT, located, now=NOW)
+    def test_a_future_date_alone_is_seven_in_the_morning_like_the_order_form(self):
+        draft, missing = booking.build(facts(pickup_date='2026-12-16'), CONTEXT, located, now=NOW)
+        self.assertEqual(missing, [])
+        self.assertEqual(draft['scheduled_at'], booking.moment('2026-12-16T07:00:00', ZoneInfo('America/Vancouver')))
+
+    def test_today_before_seven_waits_for_seven(self):
+        early = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)  # 04:00 or 05:00 in Vancouver
+        draft, _ = booking.build(facts(), CONTEXT, located, now=early)
+        self.assertEqual(draft['scheduled_at'], booking.moment('2026-12-14T07:00:00', ZoneInfo('America/Vancouver')))
+
+    def test_a_past_date_or_a_service_window_still_needs_a_pickup_time(self):
+        _, missing = booking.build(facts(pickup_date='2026-12-12'), CONTEXT, located, now=NOW)
         self.assertEqual(missing, ['Pickup date and time'])
         _, missing = booking.build(facts(service='RUSH_4H'), CONTEXT, located, now=NOW)
         self.assertEqual(missing, ['Pickup date and time'])
