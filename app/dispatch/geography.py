@@ -76,9 +76,11 @@ def alignment(driver_bearing, order, here):
 
 
 def zone_card(order, company=None):
-    """The zones an Order is dispatched by: its frozen Zone Rate Card, else the company's dispatch zones (`company`)."""
+    """The zones an Order is dispatched by: the company's current dispatch zones (`company`), so postal codes added to a
+    zone count for Orders priced before; without them, the Order's frozen Zone Rate Card."""
+    if company is not None: return company
     snapshot = ((order.pricing or {}).get('context') or {}).get('card')
-    return RateData.model_validate(snapshot) if snapshot and snapshot.get('method') == 'ZONE' else company
+    return RateData.model_validate(snapshot) if snapshot and snapshot.get('method') == 'ZONE' else None
 
 
 def company_zones(db, organization_id):

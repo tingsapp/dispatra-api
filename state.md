@@ -1,3 +1,6 @@
+2026-12-14: Dispatch zones come from the company's current Zone Rate Card before an Order's frozen pricing card (`geography.zone_card`), so postal codes added to a zone count for Orders priced earlier; prices stay frozen. Cause: live DTO-4232 (pickup V3T) still went to Emma after V3T was added to Surrey, because its frozen card listed Surrey as V3R only, so Maya (delivering in Surrey, parked in the drop-off zone) ranked NONE instead of RETURN_LOAD.
+Checks: related DB-free tests 58/58 (test_dispatch_zones, test_on_the_way, test_stale_route_start, assistant diagnostics/actions units); test_dispatch_agent.py (PostgreSQL) not run. Not released.
+
 2026-12-14: Email intake: unit-first addresses ("110-11388 No. 5 Rd") match the map's civic number; a Canadian postal code in the same area as the map's (V7A 4E7 / 4E8) keeps the sender's code; Same-Day/Direct (no service window) emails never need a pickup time: no date is ready when placed, a date alone is 07:00 that day like the order form (later 2026-12-14 change); a bare date is never midnight; missing times are not AI review reasons (`pickup_date` added to the extraction).
 Checks: new tests/test_email_intake_unit.py 11/11; 98 related DB-free intake/assistant tests passed; live Places lookup now places the Richmond address; test_email_intake.py (PostgreSQL) not run.
 

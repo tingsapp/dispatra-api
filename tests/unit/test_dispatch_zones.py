@@ -58,6 +58,8 @@ def test_every_pricing_method_is_dispatched_by_the_company_zones():
     assert zone_card(order(card=FIXED), ZONES) is ZONES
     assert zone_card(order(card=None), ZONES) is ZONES
     assert zone_card(order(), None).name == 'Zones'
+    # Postal codes added to the company's zones count for an Order priced before (DTO-4232: V3T added to Surrey).
+    assert zone_card(order(), RICHMOND) is RICHMOND
     assert zone_card(order(card=FIXED), None) is None
 
 
