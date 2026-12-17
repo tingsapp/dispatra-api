@@ -133,6 +133,7 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
             exact = not order.facts.get('vehicle_type_id') or str(vehicle.type_id)==str(order.facts['vehicle_type_id'])
             deadhead = round(km(here,pickups[0]['address']),1) if here else None
             active = sum(o.status not in {'COMPLETED','CANCELLED'} for o in on_route)
+            spread = 1 if config.spread_work and active else 0
             score = extra + extra_wait + (8 if on_route and not same_area else 0) + min(utilization*15,30) + (completed+active)*0.5 + (0 if exact else 2) - (1 if preferred else 0)
             facts = []
             if late: facts.append(f'Arrives about {round(late)} min late; used only when no driver arrives on time')
@@ -143,6 +144,7 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
             if live: facts.append(f'Joins the live route, +{round(extra)} min driving{wait_note}; driver must review')
             elif route: facts.append(f'Joins the planned route ({active} orders), +{round(extra)} min driving{wait_note}')
             else: facts.append(f'New route, about {round(extra)} min driving with the trip to pickup')
+            if spread: facts.append('Has open orders; drivers with none come first while Spread work is on')
             facts.append(way_fact(order, heading_match, on_the_way, pickup_near, dropoff_near, bool(active)))
             if area: facts.append('Nearby delivery area' + (' · compatible delivery area' if same_area else ' · delivery area'))
             facts.append(f'Today: {round(worked)} min worked, about {round(remaining)} min booked, {completed} done')
@@ -159,7 +161,7 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
                     'heading_match':heading_match, 'pickup_near':pickup_near, 'dropoff_near':dropoff_near, 'on_the_way':on_the_way,
                     'worked_minutes':worked, 'remaining_minutes':remaining, 'completed_orders':completed,
                     'workload_ratio':utilization, 'zone_fit':fit, 'pickup_zone':pickup_zone, 'dropoff_zones':dropoff_zones, 'late_minutes':late,
-                    'live_insertion':live, 'road_verified':plan['is_road_eta']}})
+                    'spread_tier':spread, 'live_insertion':live, 'road_verified':plan['is_road_eta']}})
         except HTTPException as error:
             excluded.append({**base,'reason':str(error.detail)})
     return ordered(candidates), excluded

@@ -1,5 +1,5 @@
 """One candidate order shared by proposals, AI ranking and AUTO assignment, all day: on time before late, then zone fit,
-then direction, then route consolidation. Every tier only orders drivers: an Order is never held back for a better one."""
+then (with Spread work on) free drivers, then direction, then route consolidation. Every tier only orders drivers: an Order is never held back for a better one."""
 from .geography import ZONE_FITS
 
 
@@ -12,6 +12,11 @@ def zone_tier(candidate):
     """RETURN_LOAD, then BOTH zones, then ONE, then NONE (see geography.zone_fit); an Order without a zone ties every driver."""
     fit = candidate['metrics'].get('zone_fit')
     return ZONE_FITS.index(fit) if fit else len(ZONE_FITS) - 1
+
+
+def spread_tier(candidate):
+    """With the company's Spread work on, a driver with no open Orders comes before one who has some (see candidates.evaluate)."""
+    return candidate['metrics'].get('spread_tier') or 0
 
 
 def added_minutes(candidate):
@@ -55,11 +60,12 @@ def priority(candidate, candidates):
 
 
 def tier(candidate, candidates):
-    """(late tier, zone tier, direction tier, consolidation priority); each compares only candidates in the same earlier tiers."""
-    late, zone = late_tier(candidate), zone_tier(candidate)
-    peers = [c for c in candidates if late_tier(c) == late and zone_tier(c) == zone]
+    """(late tier, zone tier, spread tier, direction tier, consolidation priority); each compares only candidates in the same
+    earlier tiers."""
+    late, zone, spread = late_tier(candidate), zone_tier(candidate), spread_tier(candidate)
+    peers = [c for c in candidates if late_tier(c) == late and zone_tier(c) == zone and spread_tier(c) == spread]
     way = direction_tier(candidate, peers)
-    return late, zone, way, priority(candidate, [c for c in peers if direction_tier(c, peers) == way])
+    return late, zone, spread, way, priority(candidate, [c for c in peers if direction_tier(c, peers) == way])
 
 
 def ordered(candidates):

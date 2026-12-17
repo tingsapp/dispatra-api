@@ -77,3 +77,23 @@ def test_wait_minutes_measures_idle_gap_between_stops():
         ]}
     assert wait_minutes(tight, orders) == 0.0
     assert round(wait_minutes(gapped, orders), 1) == 85.1
+
+
+def test_spread_work_puts_a_free_driver_before_a_same_way_route():
+    merge=candidate('merge',0.1,36,1,heading_match='SAME',spread_tier=1);idle=candidate('idle',8.6,10)
+    assert ordered([merge,idle])[0] is idle
+    assert ordered([candidate('merge',0.1,36,1,heading_match='SAME'),idle])[0]['driver_id']=='merge'
+
+
+def test_spread_work_never_beats_on_time_or_zone_fit():
+    late=candidate('late',30,40,late_minutes=12);busy=candidate('busy',0.1,36,1,spread_tier=1)
+    assert ordered([late,busy])[0] is busy
+    other=candidate('other',8.6,10,zone_fit='NONE');zoned=candidate('zoned',0.1,36,1,zone_fit='BOTH',spread_tier=1)
+    assert ordered([other,zoned])[0] is zoned
+
+
+def test_rule_summary_names_spread_work_only_when_it_ranked(monkeypatch):
+    def unavailable(*args):raise service.rank.Unavailable('AI_NOT_CONFIGURED')
+    monkeypatch.setattr(service.rank,'rank',unavailable)
+    assert 'Spread work' in service.ranked({},[candidate('busy',0.1,36,1,spread_tier=1),candidate('idle',8.6,10)])[2]
+    assert 'Spread work' not in service.ranked({},[candidate('idle',8.6,10)])[2]

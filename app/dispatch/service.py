@@ -33,6 +33,11 @@ SYSTEM = SimpleNamespace(id=None, role=None)
 RETRY = timedelta(minutes=5)
 REUSE = timedelta(minutes=2)
 RULES_SUMMARY = 'Prioritizes drivers who arrive on time, then zone fit (a return load home, then a Route already delivering in the drop-off zone, a free driver before a Route going elsewhere), then routes heading the order’s direction before free drivers and free drivers before routes heading across or away, then feasible route consolidation, route detour, delivery area and workload.'
+SPREAD_SUMMARY = RULES_SUMMARY.replace('then routes heading', 'then, with Spread work on, drivers with no open orders, then routes heading')
+
+
+def rules_summary(candidates):
+    return SPREAD_SUMMARY if any(c['metrics'].get('spread_tier') for c in candidates) else RULES_SUMMARY
 
 
 class AgentDispatcher:
@@ -64,11 +69,11 @@ def ranked(order_brief, candidates, organization_id=None):
         order_index = {c['driver_id']:i for i,c in enumerate(ordered)}
         policy_candidates = list(candidates)
         ordered.sort(key=lambda c:(*tier(c, policy_candidates), int((c['metrics'].get('late_minutes') or 0)//5), int(c['score']//5),order_index[c['driver_id']]))
-        if ordered[0]['driver_id'] != first: summary = RULES_SUMMARY
+        if ordered[0]['driver_id'] != first: summary = rules_summary(candidates)
         return ordered, 'AI', summary, None
     except rank.Unavailable as error:
         step('AI ranking unavailable; validated rule ranking used.', organization_id, 'WARNING')
-        return [{**c, 'reason': c['facts'][0]} for c in policy_ordered(candidates)], 'RULES', RULES_SUMMARY, error.code
+        return [{**c, 'reason': c['facts'][0]} for c in policy_ordered(candidates)], 'RULES', rules_summary(candidates), error.code
 
 
 def latest(db, organization_id, order_id):
@@ -203,7 +208,7 @@ def dispatch_order(organization_id, order_id, planned_driver=None):
     if planned_driver and ordered:
         first = ordered[0]['driver_id']
         ordered = prefer_proposal(ordered, planned_driver)
-        if ordered[0]['driver_id'] != first: summary = RULES_SUMMARY
+        if ordered[0]['driver_id'] != first: summary = rules_summary(ordered)
     with Session(engine) as db, db.begin():
         context(db, organization_id)
         # Ranking runs outside the transaction. Serialize with settings writes so
@@ -262,7 +267,7 @@ def suggest_fleet(db, user):
         for order,candidates,excluded in plan(db,user,orders):
             for candidate in candidates: candidate['reason'] = candidate['facts'][0]
             results.append(view(save(db,user.organization_id,order.id,order.version,'MANUAL',
-                'SUGGESTED' if candidates else 'NO_CANDIDATE',candidates,excluded,'RULES',RULES_SUMMARY,None,decided_by=user.id)))
+                'SUGGESTED' if candidates else 'NO_CANDIDATE',candidates,excluded,'RULES',rules_summary(candidates),None,decided_by=user.id)))
         progress.step('Fleet proposal ready for dispatcher approval.',95,user.organization_id)
     return results
 

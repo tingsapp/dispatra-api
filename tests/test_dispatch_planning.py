@@ -212,6 +212,23 @@ def test_equivalent_work_is_distributed_across_available_drivers(fleet):
     assert all(c['metrics']['worked_minutes']>=0 and c['metrics']['remaining_minutes']>0 for c in chosen)
 
 
+def test_spread_work_gives_the_next_order_to_a_free_driver_and_survives_older_clients(fleet):
+    w=fleet;client=w['client'];other=w['omar']
+    body={k:other[k] for k in ('name','email','phone','address','vehicle_id')}
+    check(client.put(BASE+f'/drivers/{other["id"]}',json={'version':other['version'],'data':body,'duty_status':'ON_DUTY','expected_on_duty':False},headers={'Idempotency-Key':str(uuid4())}))
+    first=new_order(w)
+    check(post(client,BASE+f'/dispatch-decisions/{check(suggest(client,first))["id"]}/approve',dict(version=1,driver_id=w['driver']['id'])))
+    second=new_order(w)
+    assert check(suggest(client,second))['candidates'][0]['driver_id']==w['driver']['id']
+    settings=check(client.get(BASE+'/settings'))
+    saved=check(client.put(BASE+'/settings',json={'version':settings['version'],'data':settings['data']|{'spread_work':True}},headers={'Idempotency-Key':str(uuid4())}))
+    legacy={k:v for k,v in saved['data'].items() if k!='spread_work'}
+    assert check(client.put(BASE+'/settings',json={'version':saved['version'],'data':legacy},headers={'Idempotency-Key':str(uuid4())}))['data']['spread_work'] is True
+    decision=check(suggest(client,second,refresh=True))
+    best,busy=decision['candidates'][0],next(c for c in decision['candidates'] if c['driver_id']==w['driver']['id'])
+    assert best['driver_id']==other['id'] and best['metrics']['spread_tier']==0
+    assert busy['metrics']['spread_tier']==1 and any('Spread work' in f for f in busy['facts']) and 'Spread work' in decision['summary']
+
 
 def test_drivers_have_no_shift_and_older_clients_sending_one_are_accepted(fleet):
     w=fleet;client=w['client'];other=w['omar']

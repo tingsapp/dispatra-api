@@ -34482,6 +34482,16 @@
             "description": "Lateness this Order adds to the Route when no on-time plan exists; drivers who arrive on time rank first",
             "default": 0
           },
+          "spread_tier": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "title": "Spread Tier",
+            "description": "1 when the company's Spread work is on and the driver has open Orders; drivers with none rank first after zone fit",
+            "default": 0
+          },
           "direction": {
             "type": "string",
             "title": "Direction",
@@ -45891,6 +45901,11 @@
             "title": "Dispatch Mode",
             "default": "MANUAL"
           },
+          "spread_work": {
+            "type": "boolean",
+            "title": "Spread Work",
+            "default": false
+          },
           "work_hours": {
             "items": {
               "$ref": "#/components/schemas/WorkDay"
@@ -46143,6 +46158,11 @@
             ],
             "title": "Dispatch Mode",
             "default": "MANUAL"
+          },
+          "spread_work": {
+            "type": "boolean",
+            "title": "Spread Work",
+            "default": false
           },
           "work_hours": {
             "items": {

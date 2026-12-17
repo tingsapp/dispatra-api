@@ -153,6 +153,8 @@ class SettingsData(Input):
     quote_validity_days: int = Field(default=14, ge=1, le=365)
     # AUTO: the Dispatch agent assigns priced, unassigned Orders inside its horizon; MANUAL: dispatchers assign, the agent only recommends.
     dispatch_mode: Literal['AUTO', 'MANUAL'] = 'MANUAL'
+    # Spread work: in suggestions and AUTO, a driver with no open Orders comes before a busy one after on-time and zone fit.
+    spread_work: bool = False
     # Company operating calendar: Shippers book pickups inside it and AUTO dispatch holds pickups outside it.
     work_hours: list[WorkDay] = Field(default_factory=default_work_hours, min_length=7, max_length=7)
     holidays: list[Holiday] = Field(default_factory=list, max_length=100)

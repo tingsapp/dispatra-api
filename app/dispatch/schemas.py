@@ -13,6 +13,7 @@ class CandidateMetrics(BaseModel):
     pickup_zone: str | None = Field(default=None, description="Name of the Order's first pickup zone")
     dropoff_zones: list[str] = Field(default_factory=list, description="Names of the Order's drop-off zones")
     late_minutes: float = Field(default=0, description='Lateness this Order adds to the Route when no on-time plan exists; drivers who arrive on time rank first')
+    spread_tier: Literal[0, 1] = Field(default=0, description="1 when the company's Spread work is on and the driver has open Orders; drivers with none rank first after zone fit")
     direction: str = 'UNKNOWN'
     heading_match: Literal['SAME', 'SIDEWAYS', 'OPPOSITE'] | None = Field(default=None,
         description="The driver's Route corridor (the pickup-to-drop-off direction of its first Order over 2 km, fixed as Orders join) against the Order's: SAME within 45 degrees, OPPOSITE from 135; null with no Route, a Route of short trips, or an Order under 2 km. Ranks SAME, then null, then SIDEWAYS, then OPPOSITE")
