@@ -29,13 +29,16 @@ def fits_item(item, vehicle):
 
 # Each minute late at a stop weighs like this many minutes of driving, so a late plan keeps lateness as small as it can.
 LATE_WEIGHT = 10
+# A Direct Order's late minute weighs this much more, so other Orders on its Route take the lateness first.
+DIRECT_LATE_WEIGHT = 100
 
 
 def optimize(stops, items, vehicle, start, deadline, max_work_minutes, travel_table=None, *,
              initial_load=None, visited=(), first_stop=None, origin=None, origin_minutes=None, allow_late=False):
     """Bounded search finds the shortest estimated feasible sequence among explored paths. `deadline` (optional) caps
     the work further than `max_work_minutes`. With `allow_late`, when no sequence meets every time window, the one with
-    the least weighted lateness is returned instead; capacity, precedence, Maximum stops and work time stay hard."""
+    the least weighted lateness is returned instead; capacity, precedence, Maximum stops and work time stay hard.
+    A stop marked `direct` (its Direct Order's id) shares the truck with other cargo; its late minutes weigh the most."""
     stop_map = {s['id']: s for s in stops}
     if vehicle.get('maximum_stops') and len(stops) > vehicle['maximum_stops']:
         raise HTTPException(409, 'Route exceeds vehicle Maximum stops.')
@@ -80,7 +83,7 @@ def optimize(stops, items, vehicle, start, deadline, max_work_minutes, travel_ta
                     next_load[1] += sign * q * Decimal(str(item['length_cm'])) * Decimal(str(item['width_cm'])) * Decimal(str(item['height_cm'])) / 1000000
                     next_load[2] += sign * q * Decimal(item.get('pallets', 0))
             if any(value < 0 or value > capacity for value,capacity in zip(next_load,capacities)): continue
-            candidates.append((duration + late * LATE_WEIGHT, duration, identity, arrival, finish, next_load, late))
+            candidates.append((duration + late * LATE_WEIGHT * (DIRECT_LATE_WEIGHT if stop.get('direct') else 1), duration, identity, arrival, finish, next_load, late))
         for cost, duration, identity, arrival, finish, next_load, late in sorted(candidates, key=lambda value: (value[0],value[2])):
             visit(path + [identity], remaining - {identity}, finish, next_load, score + cost,
                 schedule + [{'stop_id': identity, 'planned_at': arrival.isoformat(), 'load_kg': str(next_load[0]), 'volume_m3': str(next_load[1]), 'pallets': str(next_load[2]),

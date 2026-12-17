@@ -1,6 +1,6 @@
-"""Service time windows set delivery deadlines on every save; a Direct order holds its driver until it is delivered."""
+"""Service time windows set delivery deadlines on every save; a Direct order shares its driver and truck."""
 from datetime import datetime, timedelta, timezone
-from test_manual_operations import setup, new_order, assign, booking, check, finish, BASE
+from test_manual_operations import setup, new_order, assign, booking, check, BASE
 from test_order_lifecycle_guards import edit
 from conftest import post
 
@@ -35,22 +35,15 @@ def test_windowed_service_sets_the_delivery_deadline_from_the_pickup_on_create_a
     assert (suggested.hour, suggested.minute) in ((17, 0), (23, 59))
 
 
-def test_direct_order_holds_its_driver_until_it_is_delivered(setup):
+def test_a_direct_order_shares_its_driver_and_truck(setup):
     w = setup
     direct = service(w, 'DIRECT')['id']
     held = new_order(w, service_id=direct)
     route = assign(w, held)
     other = new_order(w)
-    body = dict(version=other['version'], driver_id=w['driver']['id'], vehicle_id=w['vehicle']['id'], planned_at=datetime.now(timezone.utc).isoformat(),
-        route_id=route['id'], route_version=route['version'])
-    refused = post(w['client'], BASE + f'/orders/{other["id"]}/assign', body)
-    assert refused.status_code == 409 and f'order {held["number"]} needs Dana Driver’s whole vehicle' in refused.json()['error']['message']
-    assert finish(w, route)['status'] == 'COMPLETED'
-    route = assign(w, other)
-    assert route['status'] == 'PLANNED'
-    # A driver with another active order cannot take a Direct order either.
-    direct_two = new_order(w, service_id=direct)
-    body = dict(version=direct_two['version'], driver_id=w['driver']['id'], vehicle_id=w['vehicle']['id'], planned_at=datetime.now(timezone.utc).isoformat(),
-        route_id=route['id'], route_version=route['version'])
-    refused = post(w['client'], BASE + f'/orders/{direct_two["id"]}/assign', body)
-    assert refused.status_code == 409 and f'order {direct_two["number"]} needs Dana Driver’s whole vehicle' in refused.json()['error']['message']
+    route = assign(w, other, route)
+    # Both Orders are on one Route and the Direct Order is on time.
+    planned = {v['stop_id'] for v in route['plan']['stops']}
+    assert {s['id'] for o in (held, other) for s in o['facts']['stops']} <= planned
+    mine = {s['id'] for s in held['facts']['stops']}
+    assert not any(v.get('late_minutes') for v in route['plan']['stops'] if v['stop_id'] in mine)

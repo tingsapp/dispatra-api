@@ -98,9 +98,6 @@ def validate_candidate(db, actor, orders, driver, vehicle):
         if order in active_orders and len(active_orders) > 1:
             # A full truckload takes the whole vehicle, like an exclusive service.
             if order.facts.get('load_size') == 'FTL': raise HTTPException(409, 'A full truckload cannot share a Route.')
-            # A Direct (exclusive) order holds the driver until it is delivered, whichever order is being added.
-            if (service := context.get('service') or {}).get('exclusive_vehicle'):
-                raise HTTPException(409, f"{service.get('name') or 'Direct'} order {order.number} needs {driver.name}’s whole vehicle. A driver with a Direct order takes no other orders until it is delivered.")
         for accessory in context['accessorials']:
             if not set(accessory.get('required_equipment',[])).issubset(vehicle.data['equipment']): raise HTTPException(409, 'Vehicle lacks required equipment.')
             crew = accessory.get('required_crew', 1)
@@ -108,20 +105,42 @@ def validate_candidate(db, actor, orders, driver, vehicle):
                 raise HTTPException(409, f'This order includes {accessory.get("name") or "an extra"}, which needs a {crew}-person team. Choose a driver set as a {crew}-person team.')
 
 
+def direct(order):
+    """A Direct (exclusive) Order's service, or None. Other Orders may share its truck while it stays on time."""
+    service = (order.pricing.get('context') or {}).get('service') or {}
+    return service if service.get('exclusive_vehicle') else None
+
+
+def route_stop(order, original):
+    """An Order stop as the planner sees it: Same-Day times untimed, a pickup never before the schedule, a Direct stop marked."""
+    # A Same-Day stop's suggested times never constrain the route.
+    stop = same_day.untimed(original) if same_day.flexible(order) else dict(original)
+    if stop['kind'] == 'PICKUP' and not same_day.flexible(order):
+        requested = datetime.fromisoformat(stop['window_start']) if stop.get('window_start') else order.scheduled_at
+        stop['window_start'] = max(requested, order.scheduled_at).isoformat()
+    if direct(order): stop['direct'] = str(order.id)
+    return stop
+
+
+def direct_delay(before, after, orders):
+    """Refuse a Route change that makes a Direct Order on a shared Route later than `before` (None: it must be on time)."""
+    active = [o for o in orders if o.status not in {'COMPLETED', 'CANCELLED'}]
+    if len(active) < 2: return
+    def late(plan, order):
+        ids = {s['id'] for s in order.facts['stops']}
+        return sum(v.get('late_minutes', 0) for v in (plan or {}).get('stops', ()) if v['stop_id'] in ids)
+    for order in active:
+        if (service := direct(order)) and late(after, order) > late(before, order) + 0.5:
+            raise HTTPException(409, f"{service.get('name') or 'Direct'} order {order.number} would be delivered late. "
+                'Another order may share its driver only while it stays on time.')
+
+
 def plan_route(db, actor, orders, driver, vehicle, planned_at, road=True, origin=None):
     """Validate and sequence a candidate Route without writing. `road=False` uses the built-in estimator (no provider call).
     Assigning an Order beats leaving it waiting: when no sequence meets every time window, the plan with the least
     lateness is returned with its `late_minutes`, and Needs Attention flags the late delivery."""
     validate_candidate(db, actor, orders, driver, vehicle)
-    stops = []
-    for order in orders:
-        for original in order.facts['stops']:
-            # A Same-Day stop's suggested times never constrain the route.
-            stop = same_day.untimed(original) if same_day.flexible(order) else dict(original)
-            if stop['kind'] == 'PICKUP' and not same_day.flexible(order):
-                requested = datetime.fromisoformat(stop['window_start']) if stop.get('window_start') else order.scheduled_at
-                stop['window_start'] = max(requested, order.scheduled_at).isoformat()
-            stops.append(stop)
+    stops = [route_stop(order, original) for order in orders for original in order.facts['stops']]
     items = [i for order in orders for i in order.facts['items']]
     from .travel import matrix, confirm, dispatch_provider
     travel_table = matrix(db, actor, ([{'id': '__driver__', 'address': origin}] if origin else []) + stops,
@@ -137,13 +156,17 @@ def plan_route(db, actor, orders, driver, vehicle, planned_at, road=True, origin
     return result
 
 
-def rebuild(db, actor, route, orders, driver, vehicle, planned_at):
+def rebuild(db, actor, route, orders, driver, vehicle, planned_at, added=None):
+    """Re-plan a planned Route; when `added` joins a Route with a Direct Order, that Order must stay as on time as before."""
     from app.dispatch.candidates import position
     # A planned Route left from an earlier time cannot begin in the past; re-plan it from now.
     planned_at = max(planned_at, now())
     origin, _ = position(db, actor, driver, vehicle)
     if origin is None: raise HTTPException(409, 'No vehicle location. Set a parking address or get fresh driver GPS.')
     plan = plan_route(db, actor, orders, driver, vehicle, planned_at, origin=origin)
+    others = [o for o in orders if o is not added]
+    if added is not None and others and any(direct(o) for o in orders):
+        direct_delay(plan_route(db, actor, others, driver, vehicle, planned_at, origin=origin), plan, orders)
     existing = {str(s.stop_id): s for s in db.scalars(select(RouteStop).where(RouteStop.route_id == route.id, RouteStop.organization_id == actor.organization_id))}
     # Move positions temporarily to avoid unique collisions while preserving stable visit IDs.
     for stop in existing.values(): stop.position += 10000
@@ -221,7 +244,7 @@ def assign(db, actor, identity, data, key):
             from .live_dispatch import apply
             apply(db, actor, route, orders, driver, vehicle)
         else:
-            rebuild(db, actor, route, orders, driver, vehicle, data.planned_at)
+            rebuild(db, actor, route, orders, driver, vehicle, data.planned_at, added=order)
         order.route_id, order.status = route.id, 'ASSIGNED'
         changed(db, actor, order, 'order.assigned')
         if data.route_id and route.status == 'PLANNED': changed(db, actor, route, 'route.optimized')

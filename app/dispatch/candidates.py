@@ -6,7 +6,7 @@ from sqlalchemy import select
 from app.models import now
 from app.operations.common import settings
 from app.operations import same_day
-from app.operations.dispatch import mergeable_route, plan_route, deadline_problem
+from app.operations.dispatch import mergeable_route, plan_route, deadline_problem, direct_delay
 from app.operations.live_dispatch import fixes
 from app.operations.models import Driver, Order, Vehicle
 from .geography import km, movement, delivery_zone, alignment, corridor, trip_bearing, zone_card, company_zones, zone_fit, near
@@ -104,6 +104,7 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
             else:
                 baseline = plan_route(db, actor, on_route, driver, vehicle, start, road=road, origin=origin) if on_route else None
                 plan = plan_route(db, actor, on_route+[order], driver, vehicle, start, road=road, origin=origin)
+            direct_delay(baseline, plan, on_route+[order])
             mine = {s['id']:s for s in order.facts['stops']}
             visits = [v for v in plan['stops'] if v['stop_id'] in mine]
             # A Same-Day delivery time is a suggestion, so it has no slack to rank by.

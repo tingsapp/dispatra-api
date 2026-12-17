@@ -1,4 +1,4 @@
-"""Service time windows and Direct exclusivity without a database."""
+"""Service time windows and Direct Orders without a database."""
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -7,7 +7,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from app.models import now
-from app.operations import dispatch
+from app.operations import dispatch, routing
 from app.operations.pricing import service_window
 from app.operations.schemas import Booking, CatalogData, SettingsData
 
@@ -68,14 +68,55 @@ class DirectExclusivityTests(unittest.TestCase):
         db = Mock(); db.scalar.side_effect = [object(), object()]
         return dispatch.validate_candidate(db, SimpleNamespace(organization_id=uuid4()), orders, driver, vehicle)
 
-    def test_active_direct_order_holds_the_driver(self):
+    def test_a_direct_order_shares_its_driver(self):
         for orders in ([order('O-1', exclusive=True), order('O-2')], [order('O-2'), order('O-1', exclusive=True)]):
-            with self.assertRaises(HTTPException) as refused: self.check(orders)
-            self.assertEqual(refused.exception.detail, 'Direct order O-1 needs Sam’s whole vehicle. A driver with a Direct order takes no other orders until it is delivered.')
+            self.assertIsNone(self.check(orders))
 
-    def test_delivered_direct_order_frees_the_driver(self):
-        self.assertIsNone(self.check([order('O-1', 'COMPLETED', exclusive=True), order('O-2')]))
-        self.assertIsNone(self.check([order('O-1', exclusive=True)]))
+    def test_a_shared_route_keeps_the_direct_order_on_time(self):
+        direct, other = order('O-1', exclusive=True), order('O-2')
+        direct.facts['stops'], other.facts['stops'] = [{'id': 'dp'}, {'id': 'dd'}], [{'id': 'op'}, {'id': 'od'}]
+        plan = lambda **late: {'stops': [{'stop_id': key, **({'late_minutes': minutes} if minutes else {})} for key, minutes in
+            {'dp': 0, 'dd': 0, 'op': 0, 'od': 0, **late}.items()]}
+        # The other Order may run late; a Direct Order joining a Route must arrive on time.
+        self.assertIsNone(dispatch.direct_delay(plan(), plan(od=30), [direct, other]))
+        with self.assertRaises(HTTPException) as refused: dispatch.direct_delay(plan(), plan(dd=10), [direct, other])
+        self.assertTrue(refused.exception.detail.startswith('Direct order O-1 would be delivered late.'))
+        with self.assertRaises(HTTPException): dispatch.direct_delay(None, plan(dd=10), [direct, other])
+        # A Direct Order already late is not refused for staying as late, nor when it is alone on its Route.
+        self.assertIsNone(dispatch.direct_delay(plan(dd=10), plan(dd=10), [direct, other]))
+        self.assertIsNone(dispatch.direct_delay(None, plan(dd=10), [direct, order('O-3', 'COMPLETED')]))
+
+
+class DirectRouteTests(unittest.TestCase):
+    """A Direct load shares the truck: other Orders ride along on the way, and lateness falls on them first."""
+    def test_other_cargo_rides_with_a_direct_load(self):
+        start = now()
+        place = lambda lat: {'latitude': lat, 'longitude': -123.1}
+        # Both pickups lie together and both drop-offs lie together, so the shortest sequence carries both loads at once.
+        stops = [{'id': 'dp', 'kind': 'PICKUP', 'address': place(49.20), 'direct': 'D'}, {'id': 'dd', 'kind': 'DROPOFF', 'address': place(49.40), 'direct': 'D'},
+            {'id': 'op', 'kind': 'PICKUP', 'address': place(49.21)}, {'id': 'od', 'kind': 'DROPOFF', 'address': place(49.41)}]
+        items = [{'pickup_id': p, 'delivery_id': d, 'quantity': '1', 'weight_kg': '1', 'length_cm': '10', 'width_cm': '10', 'height_cm': '10'} for p, d in (('dp', 'dd'), ('op', 'od'))]
+        vehicle = {'payload_kg': '100', 'volume_m3': '10', 'length_cm': '100', 'width_cm': '100', 'height_cm': '100'}
+        order_of = lambda plan: [v['stop_id'] for v in plan['stops']]
+        shared = order_of(routing.optimize(stops, items, vehicle, start, None, 480, origin=place(49.2)))
+        self.assertNotIn(shared, (['dp', 'dd', 'op', 'od'], ['op', 'od', 'dp', 'dd']))
+        # A live Route with the Direct load already aboard still picks up on the way.
+        live = order_of(routing.optimize(stops[1:], items, vehicle, start, None, 480, initial_load=(1, '0.001', 0), origin=place(49.2), visited={'dp'}))
+        self.assertEqual(live[0], 'op')
+
+    def test_lateness_falls_on_the_other_order_first(self):
+        start = now()
+        place = lambda lat: {'latitude': lat, 'longitude': -123.1}
+        # Both loads ride together but deliver in opposite directions; only one can be on time.
+        late = (start + timedelta(minutes=30)).isoformat()
+        stops = [{'id': 'dp', 'kind': 'PICKUP', 'address': place(49.20), 'direct': 'D'}, {'id': 'dd', 'kind': 'DROPOFF', 'address': place(49.30), 'direct': 'D', 'window_end': late},
+            {'id': 'op', 'kind': 'PICKUP', 'address': place(49.20)}, {'id': 'od', 'kind': 'DROPOFF', 'address': place(49.10), 'window_end': late}]
+        items = [{'pickup_id': p, 'delivery_id': d, 'quantity': '1', 'weight_kg': '1', 'length_cm': '10', 'width_cm': '10', 'height_cm': '10'} for p, d in (('dp', 'dd'), ('op', 'od'))]
+        vehicle = {'payload_kg': '100', 'volume_m3': '10', 'length_cm': '100', 'width_cm': '100', 'height_cm': '100'}
+        plan = routing.optimize(stops, items, vehicle, start, None, 480, origin=place(49.2), allow_late=True)
+        visits = {v['stop_id']: v for v in plan['stops']}
+        self.assertNotIn('late_minutes', visits['dd'])
+        self.assertIn('late_minutes', visits['od'])
 
 
 if __name__ == '__main__': unittest.main()

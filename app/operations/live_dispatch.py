@@ -7,7 +7,6 @@ from sqlalchemy import select
 from app.models import now
 from .models import DutySession, Location, RouteStop, Issue
 from .routing import optimize
-from . import same_day
 
 GPS_AGE = timedelta(minutes=2)
 GPS_ACCURACY_M = 75
@@ -64,21 +63,12 @@ def confirmed_load(completed, items):
 
 
 def plan(db, actor, route, orders, driver, vehicle, *, road=True):
-    from .dispatch import validate_candidate
+    from .dispatch import validate_candidate, route_stop
     # Remaining work ends at the original work limit.
     validate_candidate(db, actor, orders, driver, vehicle)
     completed, pending, load, points = state(db, actor, route, orders, driver)
     done = {str(v.stop_id) for v in completed}
-    stops = []
-    for order in orders:
-        for original in order.facts['stops']:
-            if original['id'] in done: continue
-            # A Same-Day stop's suggested times never constrain the route.
-            stop = same_day.untimed(original) if same_day.flexible(order) else dict(original)
-            if stop['kind'] == 'PICKUP' and not same_day.flexible(order):
-                requested = datetime.fromisoformat(stop['window_start']) if stop.get('window_start') else order.scheduled_at
-                stop['window_start'] = max(requested, order.scheduled_at).isoformat()
-            stops.append(stop)
+    stops = [route_stop(order, original) for order in orders for original in order.facts['stops'] if original['id'] not in done]
     first = next(s for s in stops if s['id'] == str(pending[0].stop_id))
     start = now()
     from app.order_watch.models import Question, Incident
@@ -127,8 +117,10 @@ def plan(db, actor, route, orders, driver, vehicle, *, road=True):
 def apply(db, actor, route, orders, driver, vehicle):
     from uuid import UUID
     from .common import changed
+    from .dispatch import direct_delay
     result = plan(db, actor, route, orders, driver, vehicle)
     baseline = plan(db, actor, route, [o for o in orders if o.route_id == route.id], driver, vehicle)
+    direct_delay(baseline, result, orders)
     if now()-datetime.fromisoformat(result['live_origin_at']) > GPS_AGE:
         raise HTTPException(409, 'Driver GPS went stale. Refresh and try again.')
     remaining = result['travel_minutes']
