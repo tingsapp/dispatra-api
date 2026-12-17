@@ -122,17 +122,29 @@ def route_stop(order, original):
     return stop
 
 
+# A Direct drop-off with no deadline may arrive at most this many minutes later than without the change.
+DIRECT_DETOUR_MINUTES = 15
+
+
 def direct_delay(before, after, orders):
-    """Refuse a Route change that makes a Direct Order on a shared Route later than `before` (None: it must be on time)."""
+    """Refuse a Route change that makes a Direct Order on a shared Route later than `before` (None: it must be on time).
+    A Direct drop-off without a deadline is held to its arrival in `before`, plus at most DIRECT_DETOUR_MINUTES."""
     active = [o for o in orders if o.status not in {'COMPLETED', 'CANCELLED'}]
     if len(active) < 2: return
-    def late(plan, order):
-        ids = {s['id'] for s in order.facts['stops']}
-        return sum(v.get('late_minutes', 0) for v in (plan or {}).get('stops', ()) if v['stop_id'] in ids)
+    visits = lambda plan: {v['stop_id']: v for v in (plan or {}).get('stops', ())}
+    was, will = visits(before), visits(after)
+    late = lambda plan, order: sum(plan[s['id']].get('late_minutes', 0) for s in order.facts['stops'] if s['id'] in plan)
     for order in active:
-        if (service := direct(order)) and late(after, order) > late(before, order) + 0.5:
-            raise HTTPException(409, f"{service.get('name') or 'Direct'} order {order.number} would be delivered late. "
-                'Another order may share its driver only while it stays on time.')
+        if not (service := direct(order)): continue
+        name = f"{service.get('name') or 'Direct'} order {order.number}"
+        if late(will, order) > late(was, order) + 0.5:
+            raise HTTPException(409, f'{name} would be delivered late. Another order may share its driver only while it stays on time.')
+        for stop in order.facts['stops']:
+            if stop['kind'] != 'DROPOFF' or stop.get('window_end') or stop['id'] not in was or stop['id'] not in will: continue
+            delay = (datetime.fromisoformat(will[stop['id']]['planned_at']) - datetime.fromisoformat(was[stop['id']]['planned_at'])).total_seconds() / 60
+            if delay > DIRECT_DETOUR_MINUTES:
+                raise HTTPException(409, f'{name} would be delivered {round(delay)} min later. '
+                    f'Another order may share its driver only while it adds at most {DIRECT_DETOUR_MINUTES} min to it.')
 
 
 def plan_route(db, actor, orders, driver, vehicle, planned_at, road=True, origin=None):

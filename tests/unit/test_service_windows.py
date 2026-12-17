@@ -74,8 +74,9 @@ class DirectExclusivityTests(unittest.TestCase):
 
     def test_a_shared_route_keeps_the_direct_order_on_time(self):
         direct, other = order('O-1', exclusive=True), order('O-2')
-        direct.facts['stops'], other.facts['stops'] = [{'id': 'dp'}, {'id': 'dd'}], [{'id': 'op'}, {'id': 'od'}]
-        plan = lambda **late: {'stops': [{'stop_id': key, **({'late_minutes': minutes} if minutes else {})} for key, minutes in
+        direct.facts['stops'] = [{'id': 'dp', 'kind': 'PICKUP'}, {'id': 'dd', 'kind': 'DROPOFF', 'window_end': '2026-12-17T12:00:00+00:00'}]
+        other.facts['stops'] = [{'id': 'op', 'kind': 'PICKUP'}, {'id': 'od', 'kind': 'DROPOFF'}]
+        plan = lambda **late: {'stops': [{'stop_id': key, 'planned_at': '2026-12-17T10:00:00+00:00', **({'late_minutes': minutes} if minutes else {})} for key, minutes in
             {'dp': 0, 'dd': 0, 'op': 0, 'od': 0, **late}.items()]}
         # The other Order may run late; a Direct Order joining a Route must arrive on time.
         self.assertIsNone(dispatch.direct_delay(plan(), plan(od=30), [direct, other]))
@@ -85,6 +86,19 @@ class DirectExclusivityTests(unittest.TestCase):
         # A Direct Order already late is not refused for staying as late, nor when it is alone on its Route.
         self.assertIsNone(dispatch.direct_delay(plan(dd=10), plan(dd=10), [direct, other]))
         self.assertIsNone(dispatch.direct_delay(None, plan(dd=10), [direct, order('O-3', 'COMPLETED')]))
+
+    def test_a_direct_order_without_a_deadline_takes_only_a_short_detour(self):
+        direct, other = order('O-1', exclusive=True), order('O-2')
+        direct.facts['stops'] = [{'id': 'dp', 'kind': 'PICKUP'}, {'id': 'dd', 'kind': 'DROPOFF'}]
+        other.facts['stops'] = [{'id': 'op', 'kind': 'PICKUP'}, {'id': 'od', 'kind': 'DROPOFF'}]
+        at = lambda minutes: (datetime(2026, 12, 17, 10, tzinfo=timezone.utc) + timedelta(minutes=minutes)).isoformat()
+        plan = lambda dd, *others: {'stops': [{'stop_id': 'dp', 'planned_at': at(0)}, {'stop_id': 'dd', 'planned_at': at(dd)}, *({'stop_id': key, 'planned_at': at(0)} for key in others)]}
+        # Picking up on the way may add a few minutes to the Direct drop-off, never more.
+        self.assertIsNone(dispatch.direct_delay(plan(60), plan(75, 'op', 'od'), [direct, other]))
+        with self.assertRaises(HTTPException) as refused: dispatch.direct_delay(plan(60), plan(80, 'op', 'od'), [direct, other])
+        self.assertTrue(refused.exception.detail.startswith('Direct order O-1 would be delivered 20 min later.'))
+        # A Direct Order joining a Route has no arrival to keep yet.
+        self.assertIsNone(dispatch.direct_delay({'stops': [{'stop_id': 'op', 'planned_at': at(0)}]}, plan(300, 'op'), [direct, other]))
 
 
 class DirectRouteTests(unittest.TestCase):
