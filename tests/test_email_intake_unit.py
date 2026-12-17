@@ -63,6 +63,20 @@ class CivicNumber(unittest.TestCase):
             province='WA', postal='98105', street_number='500', country='US', latitude=47.6, longitude=-122.3)
         self.assertIsNone(us)
 
+    def test_wrong_postal_code_on_an_exact_street_address_takes_the_maps_code(self):
+        def robson(text, route, city='Vancouver', street_number='800'):
+            return geocode._candidate(text=text, postal_code='V6Z 3B7', number=geocode.civic(text), formatted='800 Robson St, Vancouver, BC V6E 1A7',
+                city=city, province='BC', postal='V6E 1A7', street_number=street_number, country='CA', latitude=49.28, longitude=-123.12, route=route)
+        found = robson('800 Robson St, Vancouver, BC V6Z 3B7, Canada', 'Robson St')
+        self.assertEqual((found['postal_code'], found['text'], found['latitude']), ('V6E 1A7', '800 Robson St, Vancouver, BC V6E 1A7', 49.28))
+        self.assertIsNotNone(robson('Unit 4, 800 Robson Street, Vancouver, BC V6Z 3B7, Canada', 'Robson St'))
+        self.assertIsNotNone(robson('800 W Robson St, Vancouver, BC V6Z 3B7, Canada', 'West Robson Street'))
+        # Anything less than the same civic number, street and city stays unplaced for review.
+        self.assertIsNone(robson('800 Robson St, Vancouver, BC V6Z 3B7, Canada', 'Robson St', street_number='801'))
+        self.assertIsNone(robson('800 Robson St, Vancouver, BC V6Z 3B7, Canada', 'Robson Ave'))
+        self.assertIsNone(robson('800 Robson St, Burnaby, BC V6Z 3B7, Canada', 'Robson St'))
+        self.assertIsNone(robson('800 Robson St, Vancouver, BC V6Z 3B7, Canada', ''))
+
 
 class PickupTime(unittest.TestCase):
     def test_same_day_email_with_todays_date_and_no_time_is_ready_when_placed(self):

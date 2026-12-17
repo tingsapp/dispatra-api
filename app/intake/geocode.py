@@ -53,6 +53,24 @@ def civic(text):
     return None
 
 
+STREET_WORDS = {'st': 'street', 'ave': 'avenue', 'av': 'avenue', 'rd': 'road', 'dr': 'drive', 'blvd': 'boulevard', 'pl': 'place',
+    'cres': 'crescent', 'cr': 'crescent', 'ct': 'court', 'hwy': 'highway', 'pkwy': 'parkway', 'ln': 'lane', 'sq': 'square', 'terr': 'terrace',
+    'w': 'west', 'e': 'east', 'n': 'north', 's': 'south', 'nw': 'northwest', 'ne': 'northeast', 'sw': 'southwest', 'se': 'southeast'}
+UNIT_AND_NUMBER = re.compile(r'^\s*(?:(?:unit|suite|ste|apt|apartment|#)\.?\s*[0-9A-Za-z]+\s*,?\s+)?#?[0-9]+[A-Za-z]?(?:\s*-\s*\d+)?\s+', re.I)
+
+
+def _street_words(value):
+    return [STREET_WORDS.get(word, word) for word in re.findall(r'[a-z0-9]+', value.casefold())]
+
+
+def _same_street(text, route, city):
+    """The map's street and city are the ones the sender wrote ("800 Robson St, Vancouver"; W Mall = West Mall)."""
+    parts = [part.strip() for part in UNIT_AND_NUMBER.sub('', text, count=1).split(',')]
+    street = parts[0]
+    return bool(route and street and _street_words(street) == _street_words(route)
+        and any(part.casefold() == city.strip().casefold() for part in parts[1:]))
+
+
 def _country(postal_code):
     return regions.country(postal_code=postal_code)
 
@@ -69,11 +87,13 @@ def _one(candidates):
     return next(iter(unique.values())) if len(unique) == 1 else None
 
 
-def _candidate(*, text, postal_code, number, formatted, city, province, postal, street_number, country, latitude, longitude):
+def _candidate(*, text, postal_code, number, formatted, city, province, postal, street_number, country, latitude, longitude, route=''):
     if country not in COUNTRIES or not postal or not city or not province or not street_number: return None
     if postal_code and not _same_postal(postal, postal_code):
-        if not _same_area(postal, postal_code): return None
-        formatted, postal = text, regions.postal(postal_code, 'CA')
+        if _same_area(postal, postal_code): formatted, postal = text, regions.postal(postal_code, 'CA')
+        # A mistyped postal code on an exact civic number, street and city: the street address is the authority,
+        # and the map's code replaces the wrong one. Any other mismatch stays unplaced for review.
+        elif not (number and _same_street(text, route, city)): return None
     if number and street_number not in number: return None
     if not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float)): return None
     return {'text': (formatted or text)[:500], 'latitude': latitude, 'longitude': longitude,
@@ -100,7 +120,7 @@ def _geocoding(text, postal_code, key):
         location = geometry.get('location', {})
         candidate = _candidate(text=text, postal_code=postal_code, number=number, formatted=match.get('formatted_address'),
             city=city, province=province, postal=postal, street_number=part('street_number'), country=part('country', True),
-            latitude=location.get('lat'), longitude=location.get('lng'))
+            latitude=location.get('lat'), longitude=location.get('lng'), route=part('route', True))
         if candidate: candidates.append(candidate)
     return _one(candidates)
 
@@ -129,7 +149,8 @@ def _places(text, postal_code, key):
         location = match.get('location', {})
         candidate = _candidate(text=text, postal_code=postal_code, number=number, formatted=match.get('formattedAddress'),
             city=part('locality') or part('postal_town'), province=part('administrative_area_level_1', True), postal=part('postal_code'),
-            street_number=part('street_number'), country=part('country', True), latitude=location.get('latitude'), longitude=location.get('longitude'))
+            street_number=part('street_number'), country=part('country', True), latitude=location.get('latitude'), longitude=location.get('longitude'),
+            route=part('route', True))
         if candidate: candidates.append(candidate)
     return _one(candidates)
 
