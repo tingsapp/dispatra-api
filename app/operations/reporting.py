@@ -130,14 +130,16 @@ def analytics(slug: str, db: DB, date_from: datetime | None = None, date_to: dat
     for order in sorted(orders, key=lambda o: (o.scheduled_at, str(o.id)), reverse=True):
         drops = [s for s in order.facts['stops'] if s['kind'] == 'DROPOFF']
         completed = order.status == 'COMPLETED'
+        # A Not delivered Order is closed but never scored on time, late or proven.
+        delivered = completed and (order.booking or {}).get('outcome') != 'NOT_DELIVERED'
         # A Same-Day Order's times are suggestions, so it is never scored on time or late.
-        known = completed and bool(drops) and not same_day.flexible(order) and all(s.get('window_end') and s['id'] in observed and observed[s['id']][0].completed_at and observed[s['id']][0].arrived_at and observed[s['id']][0].movements.get('completed_by') != 'DISPATCHER' for s in drops)
+        known = delivered and bool(drops) and not same_day.flexible(order) and all(s.get('window_end') and s['id'] in observed and observed[s['id']][0].completed_at and observed[s['id']][0].arrived_at and observed[s['id']][0].movements.get('completed_by') != 'DISPATCHER' for s in drops)
         outcome = ('ON_TIME' if all(observed[s['id']][0].completed_at <= datetime.fromisoformat(s['window_end']) for s in drops) else 'LATE') if known else 'NOT_MEASURED'
         route = routes.get(order.route_id)
         driver = drivers.get(route.driver_id) if route else None
         vehicle = vehicles.get(route.vehicle_id) if route else None
         # Accepted evidence belongs to the published assignment; uploaded-but-unused files do not qualify.
-        proof = completed and bool(drops) and all(s['id'] in observed and route and
+        proof = delivered and bool(drops) and all(s['id'] in observed and route and
             verified_proof(observed[s['id']][1], observed[s['id']][0], evidence[s['id']], route.driver_id) for s in drops)
         day = daily[order.scheduled_at.astimezone(zone).date().isoformat()]
         day['orders'] += 1

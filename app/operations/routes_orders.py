@@ -10,7 +10,7 @@ from app.routes import DB, OperationKey
 from . import orders, dispatch, quotes, issues, queries, mail
 from .common import record, settings
 from .models import Order, Route, Quote, Issue, Shipper, Catalog, EmailDelivery
-from .schemas import (ProgressUpdateView, Booking, OrderUpdate, OrderView, PriceView, QuoteView, Assignment,
+from .schemas import (OrderCompletion, ProgressUpdateView, Booking, OrderUpdate, OrderView, PriceView, QuoteView, Assignment,
     AssignmentView, RouteView, RouteCommand, Version, IssueInput, IssueView, IssueResolve, CatalogView, DeliveryProofView, BookingPreferences, BookingDriverView, RoadPathView, QuoteSend, EmailDeliveryView, TrackingView, ExtraTimeDecision)
 
 router = APIRouter(prefix='/api/v1/companies/{slug}', tags=['Orders, quotes and delivery'])
@@ -123,7 +123,7 @@ def restore(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: O
 
 
 @router.post('/orders/{identity}/complete', response_model=OrderView)
-def complete(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+def complete(slug: str, identity: UUID, data: OrderCompletion, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
     return orders.complete_order(db,user,identity,data,idempotency_key)
 
 
@@ -205,6 +205,7 @@ def delivery_proof(slug: str, identity: UUID, db: DB, user: User = Depends(booki
         OrderStop.kind == 'DROPOFF',RouteStop.status == 'COMPLETED')).all()
     result=[]
     for visit,stop in visits:
+        if visit.movements.get('outcome') == 'NOT_DELIVERED': continue
         evidence=db.scalars(select(Evidence).where(Evidence.organization_id == user.organization_id,Evidence.stop_id == stop.id,Evidence.kind.in_(('PHOTO','SIGNATURE'))).order_by(Evidence.captured_at)).all()
         accepted=visit.movements.get('evidence_ids')
         if accepted is not None: evidence=[e for e in evidence if str(e.id) in accepted]

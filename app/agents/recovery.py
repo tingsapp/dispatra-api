@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app.database import context, engine
 from app.models import Organization, now
-from app.intake import mailbox, vault
+from app.intake import mailbox
 from app.intake.models import MailboxConnection
 from app.services import audit
 from .brain import save_assessment
@@ -28,13 +28,19 @@ def _claim(identity):
         # Only the private executor sees connection settings. None enter AI inputs, logs or reports.
         return dict(id=issue.id, target=row.id, organization=row.organization_id, version=row.version,
             observed=row.last_polled_at, error=row.last_error,
-            settings=(row.host, row.port, row.username, row.secret, row.folder))
+            settings=(row.host, row.port, row.username, _credential(row), row.folder))
+
+
+def _credential(row):
+    from app.intake import oauth
+    try: return oauth.credential(row)
+    except Exception: return None  # The probe then fails; the dispatcher re-enters the password or signs in again.
 
 
 def _probe(task):
-    host, port, username, secret, folder = task['settings']
+    host, port, username, password, folder = task['settings']
     try:
-        password = vault.unseal(secret)
+        if password is None: return False
         mailbox.check(host, port, username, password, folder)
         return True
     except Exception:

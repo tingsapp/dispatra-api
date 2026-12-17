@@ -62,6 +62,8 @@ def complete(db, actor, order, at):
     apply_extra_time(db, actor, order)
     order.status, order.completed_at = 'COMPLETED', at
     changed(db, actor, order, 'order.completed')
+    # A failed delivery's reports stay open: dispatch still has to arrange the cargo's re-delivery or return.
+    if (order.booking or {}).get('outcome') == 'NOT_DELIVERED': return
     from .orders import company_scope
     # The driver who completes the Order may not see reports filed by dispatch.
     with company_scope(db, actor):

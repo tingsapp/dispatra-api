@@ -5,6 +5,7 @@ Mail goes out through the company's own mailbox account when one is connected, e
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr
+import base64
 import os
 import smtplib
 import ssl
@@ -64,10 +65,20 @@ def _open(account, timeout=20):
         raise TemporaryFailure('SMTP_CONNECTION') from None
 
 
+def _login(smtp, username, password):
+    """Password login, or XOAUTH2 for a Microsoft/Google mailbox sign-in."""
+    from app.intake.oauth import Bearer, xoauth2
+    if not isinstance(password, Bearer): return smtp.login(username, password)
+    smtp.ehlo_or_helo_if_needed()
+    code, reply = smtp.docmd('AUTH', 'XOAUTH2 ' + base64.b64encode(xoauth2(username, password).encode()).decode())
+    if code == 334: code, reply = smtp.docmd('')  # The server sent an error challenge; finish so it reports the failure.
+    if code != 235: raise smtplib.SMTPAuthenticationError(code, reply)
+
+
 def check(account):
     """Log in only; raises PermanentFailure('SMTP_AUTHENTICATION') or TemporaryFailure('SMTP_CONNECTION')."""
     smtp = _open(account)
-    try: smtp.login(account.username, account.password)
+    try: _login(smtp, account.username, account.password)
     except smtplib.SMTPAuthenticationError: raise PermanentFailure('SMTP_AUTHENTICATION') from None
     except (smtplib.SMTPException, OSError): raise TemporaryFailure('SMTP_CONNECTION') from None
     finally:
@@ -90,7 +101,7 @@ def send(delivery, account=None):
     smtp = _open(account)
     try:
         try:
-            smtp.login(username, password)
+            _login(smtp, username, password)
             mail_code, _ = smtp.mail(sender)
             if mail_code != 250:
                 raise (PermanentFailure('SMTP_SENDER_REJECTED') if mail_code >= 500 else TemporaryFailure('SMTP_SENDER_TEMPORARY'))

@@ -172,43 +172,90 @@ def test_cancelling_one_order_keeps_the_rest_of_its_route_in_sequence(setup):
     assert check(w['client'].get(BASE + f'/orders/{one["id"]}'))['status'] == 'ASSIGNED'
 
 
-def test_dispatcher_cancels_in_progress_order_and_driver_reviews_the_route(setup):
+def started_with_one_pickup(w):
+    """Two Orders on one started Route; the driver completed the first pickup. Returns the Route, the picked-up Order and the other."""
     from datetime import datetime, timezone
-    w, mobile = setup, setup['mobile']
+    mobile = w['mobile']
     one, two = new_order(w), new_order(w)
     route = assign(w, one)
     route = assign(w, two, route)
     route = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/start', {
         'version': route['version'], 'generation': route['generation'], 'supports_live_updates': True}))
     visit = route['stops'][0]
-    now = lambda: datetime.now(timezone.utc).isoformat()
     route = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{visit["id"]}/arrive', {
-        'version': route['version'], 'generation': route['generation'], 'captured_at': now()}))
+        'version': route['version'], 'generation': route['generation'], 'captured_at': stamp()}))
     route = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{visit["id"]}/complete', {
-        'version': route['version'], 'generation': route['generation'], 'captured_at': now(),
+        'version': route['version'], 'generation': route['generation'], 'captured_at': stamp(),
         'quantities': {item['id']: item['quantity'] for item in route['items'] if item['pickup_id'] == visit['stop_id']}}))
-    # Cancel the Order the driver has already picked up; its visits leave the live Route.
     picked = next(o for o in (one, two) if visit['stop_id'] in {stop['id'] for stop in o['facts']['stops']})
-    other = two if picked is one else one
+    return route, picked, two if picked is one else one
+
+
+def stamp():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def test_dispatcher_cancels_in_progress_order_and_driver_reviews_the_route(setup):
+    w, mobile = setup, setup['mobile']
+    route, picked, other = started_with_one_pickup(w)
+    # Cargo already on the truck is never dropped by a cancel: the Order is closed as not delivered instead.
     current = check(w['client'].get(BASE + f'/orders/{picked["id"]}'))
     assert current['status'] == 'IN_PROGRESS'
-    cancelled = check(post(w['client'], BASE + f'/orders/{picked["id"]}/cancel', {'version': current['version']}))
+    refused = post(w['client'], BASE + f'/orders/{picked["id"]}/cancel', {'version': current['version']})
+    assert refused.status_code == 409 and 'not delivered' in refused.text, refused.text
+    # The Order not yet picked up leaves the live Route.
+    current = check(w['client'].get(BASE + f'/orders/{other["id"]}'))
+    assert current['status'] == 'IN_PROGRESS'
+    cancelled = check(post(w['client'], BASE + f'/orders/{other["id"]}/cancel', {'version': current['version']}))
     assert cancelled['status'] == 'CANCELLED' and cancelled['route_id'] is None
     stale = post(mobile, BASE + f'/driver/routes/{route["id"]}/acknowledge', {'version': route['version'], 'generation': route['generation']})
     assert stale.status_code == 409, stale.text
     live = route_of(w, route)
-    other_stops = {stop['id'] for stop in other['facts']['stops']}
-    assert live['status'] == 'IN_PROGRESS' and {v['stop_id'] for v in live['stops']} == other_stops
-    blocked = post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{live["stops"][0]["id"]}/arrive', {
-        'version': live['version'], 'generation': live['generation'], 'captured_at': now()})
+    assert live['status'] == 'IN_PROGRESS' and {v['stop_id'] for v in live['stops']} == {stop['id'] for stop in picked['facts']['stops']}
+    pending = next(v for v in live['stops'] if v['status'] == 'PENDING')
+    blocked = post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{pending["id"]}/arrive', {
+        'version': live['version'], 'generation': live['generation'], 'captured_at': stamp()})
     assert blocked.status_code == 409 and 'Review' in blocked.text
     check(post(mobile, BASE + f'/driver/routes/{route["id"]}/acknowledge', {'version': live['version'], 'generation': live['generation']}))
     notes = check(mobile.get(BASE + '/driver/notifications'))
     assert any(note['title'] == 'Order cancelled' for note in (notes['items'] if isinstance(notes, dict) else notes))
-    # Cancelling the last open Order closes the Route.
+    # Closing the picked-up Order as not delivered closes the Route.
+    current = check(w['client'].get(BASE + f'/orders/{picked["id"]}'))
+    closed = check(post(w['client'], BASE + f'/orders/{picked["id"]}/complete', {'version': current['version'], 'outcome': 'NOT_DELIVERED'}))
+    assert closed['status'] == 'COMPLETED' and closed['booking']['outcome'] == 'NOT_DELIVERED'
+    assert route_of(w, route)['status'] == 'COMPLETED'
+    assert check(w['client'].get(BASE + f'/orders/{picked["id"]}/tracking'))['stage'] == 'NOT_DELIVERED'
+
+
+def test_driver_closes_a_failed_delivery_and_the_route_finishes(setup):
+    w, mobile = setup, setup['mobile']
+    route, picked, other = started_with_one_pickup(w)
     current = check(w['client'].get(BASE + f'/orders/{other["id"]}'))
     check(post(w['client'], BASE + f'/orders/{other["id"]}/cancel', {'version': current['version']}))
-    assert route_of(w, route)['status'] == 'CANCELLED'
+    live = route_of(w, route)
+    live = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/acknowledge', {'version': live['version'], 'generation': live['generation']}))
+    drop = next(v for v in live['stops'] if v['status'] == 'PENDING')
+    assert drop['stop']['kind'] == 'DROPOFF'
+    live = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{drop["id"]}/arrive', {
+        'version': live['version'], 'generation': live['generation'], 'captured_at': stamp()}))
+    failed = {'version': live['version'], 'generation': live['generation'], 'captured_at': stamp(), 'quantities': {}, 'outcome': 'NOT_DELIVERED'}
+    # A failed delivery needs a report saying why.
+    unreported = post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{drop["id"]}/complete', failed)
+    assert unreported.status_code == 409 and 'Report why' in unreported.text, unreported.text
+    issue = check(post(mobile, BASE + f'/driver/stops/{drop["stop_id"]}/issue', {'reasons': ['RECIPIENT_UNAVAILABLE'], 'description': 'Nobody home'}), 201)
+    live = route_of(w, route)
+    failed.update(version=live['version'], generation=live['generation'], captured_at=stamp())
+    live = check(post(mobile, BASE + f'/driver/routes/{route["id"]}/stops/{drop["id"]}/complete', failed))
+    order = check(w['client'].get(BASE + f'/orders/{picked["id"]}'))
+    assert order['status'] == 'COMPLETED' and order['booking']['outcome'] == 'NOT_DELIVERED'
+    # The report stays open for dispatch, and the failed drop-off is no proof of delivery.
+    issues = check(w['client'].get(BASE + '/issues', params={'order_id': picked['id']}))
+    rows = issues['items'] if isinstance(issues, dict) else issues
+    assert next(row for row in rows if row['id'] == issue['id'])['resolved'] is False
+    assert check(w['client'].get(BASE + f'/orders/{picked["id"]}/delivery-proof')) == []
+    check(post(mobile, BASE + f'/driver/routes/{route["id"]}/finish', {'version': live['version'], 'generation': live['generation']}))
+    assert route_of(w, route)['status'] == 'COMPLETED'
 
 
 def test_shipper_cannot_cancel_an_assigned_order(setup):
@@ -233,3 +280,19 @@ def test_cancelled_order_cannot_be_edited(setup):
     refused = w['client'].put(BASE + f'/orders/{order["id"]}', json={'version': cancelled['version'], 'booking': cancelled['facts']}, headers={'Idempotency-Key': str(uuid4())})
     assert refused.status_code == 409 and 'Rebook it as a new order' in refused.text, refused.text
     assert check(w['client'].get(BASE + f'/orders/{order["id"]}'))['version'] == cancelled['version']
+
+
+def test_order_not_yet_picked_up_leaves_a_route_underway(setup):
+    w, mobile = setup, setup['mobile']
+    route, picked, other = started_with_one_pickup(w)
+    current = check(w['client'].get(BASE + f'/orders/{other["id"]}'))
+    assert current['status'] == 'IN_PROGRESS'
+    moved = check(post(w['client'], BASE + f'/orders/{other["id"]}/unassign', {'version': current['version']}))
+    assert moved['route']['status'] == 'IN_PROGRESS'
+    again = check(w['client'].get(BASE + f'/orders/{other["id"]}'))
+    assert again['status'] == 'NEW' and again['route_id'] is None
+    # The picked-up Order stays: its cargo is on this vehicle.
+    current = check(w['client'].get(BASE + f'/orders/{picked["id"]}'))
+    refused = post(w['client'], BASE + f'/orders/{picked["id"]}/unassign', {'version': current['version']})
+    assert refused.status_code == 409 and 'not delivered' in refused.text, refused.text
+    assert 'took an order off your planned route' in str(check(mobile.get(BASE + '/driver/notifications')))

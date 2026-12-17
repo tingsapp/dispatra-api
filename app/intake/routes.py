@@ -1,6 +1,12 @@
+import base64
+import binascii
+import hashlib
+import json
 from typing import Annotated
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import RedirectResponse
+from urllib.parse import urlencode
 from sqlalchemy import select
 from app import auth
 from app.models import User
@@ -11,13 +17,24 @@ from app.operations import orders
 from app.operations.common import command, operational_shipper, record
 from app.operations.models import Order, Shipper
 from app.operations.schemas import OrderView, EmailDeliveryView
-from . import mailbox, vault, service, drafts
+from . import attachments, mailbox, oauth, vault, service, drafts
 from .draft_schemas import SaveEmailDraft, SubmitShipperDraft, ShipperDraftView
 from .models import EmailIntake, MailboxConnection
-from .schemas import (IntakeDetail, IntakeOrder, IntakeShipper, IntakeVersion, IntakeView, MailboxCheck, MailboxCheckResult,
+from .schemas import (MailboxSignIn, IntakeDetail, IntakeImport, IntakeOrder, IntakeShipper, IntakeVersion, IntakeView, MailboxCheck, MailboxCheckResult,
     MailboxInput, MailboxView, Status)
 
 router = APIRouter(prefix='/api/v1/companies/{slug}/email-intake', tags=['Order agent'])
+# Microsoft and Google need one fixed redirect URI; it forwards to the company's own finish step, which checks the signed-in dispatcher.
+sign_in_router = APIRouter(prefix='/api/v1/mailbox-oauth', tags=['Order agent'])
+
+
+@sign_in_router.get('/callback', response_class=RedirectResponse)
+def mailbox_sign_in_callback(state: Annotated[str, Query(min_length=20, max_length=2000)],
+        code: Annotated[str, Query(max_length=4096)] = '', error: Annotated[str, Query(max_length=200)] = ''):
+    from app.connectors.service import origin
+    slug = oauth.read_state(state)['s']
+    query = urlencode({'state': state, 'code': code, 'error': error})
+    return RedirectResponse(f'{origin()}/api/v1/companies/{slug}/email-intake/mailbox/sign-in/finish?{query}', status_code=303, headers={'Referrer-Policy': 'no-referrer'})
 Dispatcher = Annotated[User, Depends(auth.dispatcher)]
 MESSAGES = {'HOST_NOT_FOUND': 'Mailbox server was not found.', 'HOST_NOT_ALLOWED': 'Mailbox server address is not allowed.',
     'CONNECTION_FAILED': 'Could not connect to the mailbox server.', 'AUTHENTICATION_FAILED': 'Mailbox sign-in failed. Check the username and app password.',
@@ -25,6 +42,12 @@ MESSAGES = {'HOST_NOT_FOUND': 'Mailbox server was not found.', 'HOST_NOT_ALLOWED
     'SMTP_HOST_NOT_FOUND': 'Outgoing (SMTP) server was not found.', 'SMTP_HOST_NOT_ALLOWED': 'Outgoing (SMTP) server address is not allowed.',
     'SMTP_CONNECTION_FAILED': 'Could not connect to the outgoing (SMTP) server.', 'SMTP_AUTHENTICATION_FAILED': 'Outgoing (SMTP) sign-in failed. Check the server and app password.'}
 OPEN = {'NEEDS_REVIEW', 'UNKNOWN_SENDER', 'FAILED', 'NOT_AN_ORDER'}
+
+
+def saved_secret(row):
+    """The saved app password, or a fresh Microsoft/Google token; 422 when that sign-in no longer works."""
+    try: return oauth.credential(row)
+    except oauth.SignInFailed: raise HTTPException(422, f"The {oauth.PROVIDERS[oauth.BY_KIND[row.auth_kind]]['label']} sign-in expired. Sign in again.") from None
 
 
 def connection(db, user, lock=False):
@@ -40,6 +63,10 @@ def view(db, row, detail=False):
     if row.order_id:
         order = db.get(Order, row.order_id)
         result.order_number = order.number if order else None
+    if row.reply_to_order_id:
+        reply = db.get(Order, row.reply_to_order_id)
+        result.reply_order_number = reply.number if reply else None
+        result.reply_intent = ((row.extraction or {}).get('reply') or {}).get('intent')
     return result.model_dump(mode='json')
 
 
@@ -60,9 +87,11 @@ def save_mailbox(slug: str, data: MailboxInput, db: DB, key: OperationKey, user:
         row = connection(db, user, lock=True)
         if row and data.version != row.version: raise HTTPException(409, 'Mailbox settings changed. Reload before saving.')
         if row is None and data.password is None: raise HTTPException(422, 'Enter the mailbox app password.')
-        password = data.password if data.password is not None else vault.unseal(row.secret)
-        moved = row is None or (row.host, row.port, row.username, row.folder) != (data.host, data.port, data.username, data.folder)
         smtp_host = data.outgoing()
+        if row and row.auth_kind != 'PASSWORD' and data.password is None and (row.host, row.port, row.username, row.smtp_host, row.smtp_port) != (data.host, data.port, data.username, smtp_host, data.smtp_port):
+            raise HTTPException(422, 'Sign in again to use another mailbox, or enter its app password.')
+        password = data.password if data.password is not None else saved_secret(row)
+        moved = row is None or (row.host, row.port, row.username, row.folder) != (data.host, data.port, data.username, data.folder)
         sending = row is None or (row.smtp_host, row.smtp_port, row.username) != (smtp_host, data.smtp_port, data.username)
         try:
             if data.enabled and (moved or data.password is not None): mailbox.check(data.host, data.port, data.username, password, data.folder)
@@ -74,7 +103,9 @@ def save_mailbox(slug: str, data: MailboxInput, db: DB, key: OperationKey, user:
             db.add(row)
         row.host, row.port, row.username, row.folder = data.host, data.port, data.username, data.folder
         row.smtp_host, row.smtp_port = smtp_host, data.smtp_port
-        row.enabled, row.secret = data.enabled, vault.seal(password)
+        row.enabled = data.enabled
+        # A new app password replaces a Microsoft/Google sign-in; otherwise the saved secret (and token set) is kept.
+        if data.password is not None: row.secret, row.auth_kind = vault.seal(password), 'PASSWORD'
         # A different mailbox starts at its current end; earlier mail is never imported.
         if moved: row.uid_validity, row.last_uid = None, 0
         row.last_error, row.version = None, row.version + 1
@@ -84,12 +115,52 @@ def save_mailbox(slug: str, data: MailboxInput, db: DB, key: OperationKey, user:
     return command(db, user, key, 'mailbox-save', data.model_dump(mode='json', exclude={'password'}) | {'password_changed': data.password is not None}, run)
 
 
+@router.post('/mailbox/sign-in/{provider}', response_model=MailboxSignIn)
+def start_mailbox_sign_in(slug: str, provider: str, db: DB, user: Dispatcher):
+    """The Microsoft or Google sign-in page for the company mailbox; it returns through /api/v1/mailbox-oauth/callback."""
+    rate_limit(f'mailbox-sign-in:{user.id}', 20)
+    from app.connectors.service import origin
+    return {'authorization_url': oauth.begin(user, slug, provider, origin())}
+
+
+@router.get('/mailbox/sign-in/finish', response_class=RedirectResponse)
+def finish_mailbox_sign_in(slug: str, db: DB, user: Dispatcher, state: Annotated[str, Query(min_length=20, max_length=2000)],
+        code: Annotated[str, Query(max_length=4096)] = '', error: Annotated[str, Query(max_length=200)] = ''):
+    """Exchange the code, check IMAP and SMTP with the token, then save the mailbox and return to Settings → Mailbox."""
+    from app.connectors.service import origin
+    value = oauth.read_state(state)
+    if (value['o'], value['u'], value['s']) != (str(user.organization_id), str(user.id), slug): raise HTTPException(400, 'This sign-in belongs to another account. Start again.')
+    def back(**query): return RedirectResponse(f"{origin()}/{slug}/settings?" + urlencode({'tab': 'mailbox', **query}), status_code=303, headers={'Referrer-Policy': 'no-referrer'})
+    if error or not code: return back(mailbox='DECLINED')
+    provider, spec = value['p'], oauth.PROVIDERS[value['p']]
+    try:
+        address, tokens = oauth.exchange(provider, code, value['v'], origin())
+        bearer = oauth.Bearer(tokens['access_token'])
+        mailbox.check(spec['imap'][0], spec['imap'][1], address, bearer, 'INBOX')
+        mailbox.check_smtp(spec['smtp'][0], spec['smtp'][1], address, bearer)
+    except oauth.SignInFailed as failure: return back(mailbox=failure.code)
+    except mailbox.MailboxError as failure: return back(mailbox=failure.code)
+    row = connection(db, user, lock=True)
+    if row is None:
+        row = MailboxConnection(organization_id=user.organization_id, secret='', version=0, folder='INBOX')
+        db.add(row)
+    moved = (row.host, row.port, row.username) != (spec['imap'][0], spec['imap'][1], address)
+    row.host, row.port, row.username = spec['imap'][0], spec['imap'][1], address
+    row.smtp_host, row.smtp_port = spec['smtp']
+    if moved: row.folder, row.uid_validity, row.last_uid = 'INBOX', None, 0
+    row.auth_kind, row.secret, row.enabled = spec['kind'], vault.seal(json.dumps(tokens)), True
+    row.last_error, row.version = None, (row.version or 0) + 1
+    db.flush()
+    audit(db, user, 'mailbox.updated', row.id, user.organization_id)
+    return back(mailbox='CONNECTED')
+
+
 @router.post('/mailbox/test', response_model=MailboxCheckResult)
 def test_mailbox(slug: str, data: MailboxCheck, db: DB, user: Dispatcher):
     rate_limit(f'mailbox-test:{user.id}', 10)
     row = connection(db, user)
     if data.password is None and row is None: raise HTTPException(422, 'Enter the mailbox app password.')
-    password = data.password if data.password is not None else vault.unseal(row.secret)
+    password = data.password if data.password is not None else saved_secret(row)
     try:
         mailbox.check(data.host, data.port, data.username, password, data.folder)
         mailbox.check_smtp(data.outgoing(), data.smtp_port, data.username, password)
@@ -102,6 +173,26 @@ def messages(slug: str, db: DB, user: Dispatcher, status: Annotated[list[Status]
     query = select(EmailIntake).where(EmailIntake.organization_id == user.organization_id)
     if status: query = query.where(EmailIntake.status.in_(status))
     return [view(db, row) for row in db.scalars(query.order_by(EmailIntake.received_at.desc(), EmailIntake.id.desc()).limit(limit))]
+
+
+@router.post('/import', response_model=IntakeView, status_code=202)
+def import_orders(slug: str, data: IntakeImport, db: DB, key: OperationKey, user: Dispatcher):
+    """Queue an uploaded CSV/XLSX of a Shipper's orders for the Order agent, as if the Shipper had emailed it.
+    Needs no connected mailbox; results and drafts appear in the email intake list."""
+    rate_limit(f'intake-import:{user.id}', 20)
+    try: payload = base64.b64decode(data.content_base64, validate=True)
+    except (binascii.Error, ValueError): raise HTTPException(422, 'The file could not be read.') from None
+    try: file = attachments.upload(data.filename, payload)
+    except ValueError as error: raise HTTPException(422, str(error)) from None
+    def run():
+        shipper = operational_shipper(db, user, data.shipper_id)
+        if shipper.archived_at is not None or shipper.status != 'ACTIVE': raise HTTPException(409, 'Shipper account must be active to book.')
+        row = service.import_upload(db, user, shipper, file)
+        audit(db, user, 'intake.imported', row.id, user.organization_id)
+        return view(db, row)
+    # The idempotency record keeps a digest of the file, never its bytes.
+    return command(db, user, key, 'intake-import', {'shipper_id': str(data.shipper_id), 'filename': file['filename'],
+        'sha256': hashlib.sha256(payload).hexdigest()}, run)
 
 
 @router.get('/messages/{identity}', response_model=IntakeDetail)

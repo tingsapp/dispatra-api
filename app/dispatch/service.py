@@ -250,8 +250,12 @@ def dispatch_pending(organization_id, limit=100):
 
 
 def suggest_fleet(db, user):
+    """Propose drivers for today's unassigned Orders (scheduled before the end of today, company time) so one plan never
+    mixes days on a Route; later pickups wait for their own day, as in AUTO `due`."""
     from .fleet import plan
-    orders = list(db.scalars(select(Order).where(Order.organization_id==user.organization_id, Order.status=='NEW').order_by(Order.scheduled_at,Order.id).limit(100)))
+    end = day_bounds(settings(db, user)[1], now())[1]
+    orders = list(db.scalars(select(Order).where(Order.organization_id==user.organization_id, Order.status=='NEW',
+        Order.scheduled_at < end).order_by(Order.scheduled_at,Order.id).limit(100)))
     results = []
     with monitor_run('DISPATCH') as progress:
         progress.step('Planning delivery areas and balanced fleet workloads.', 15, user.organization_id)

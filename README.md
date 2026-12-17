@@ -234,6 +234,8 @@ Run the separate delivery worker:
 
 A dispatcher connects one company IMAP mailbox under Settings → Mailbox (host, port 993, username, app password, folder, optional default service). The password is checked by signing in, then stored encrypted with the server-only `MAILBOX_ENCRYPTION_KEY` (a Fernet key; see `.env.example`) and never returned. Mailbox hosts that resolve to private, loopback or other non-public addresses are refused. Run the agent worker alongside the API:
 
+Instead of an app password, a dispatcher may **Sign in with Microsoft** or **Sign in with Google** (needed for most Microsoft 365 mailboxes, which refuse app passwords). The API then reads over IMAP and sends over SMTP with XOAUTH2, keeping the refresh token sealed in the mailbox secret and refreshing access tokens as needed. Set `MICROSOFT_MAIL_CLIENT_ID/SECRET` and/or `GOOGLE_MAIL_CLIENT_ID/SECRET` (see `.env.example`) and `CONNECTOR_PUBLIC_ORIGIN`; register `{origin}/api/v1/mailbox-oauth/callback` as the redirect URI. A revoked sign-in shows as a mailbox sign-in failure until the dispatcher signs in again.
+
 ```sh
 .venv/bin/python -m app.intake.worker
 ```

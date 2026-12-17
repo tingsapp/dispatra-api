@@ -131,6 +131,9 @@ def notes(db, action, entity_id, audience, actor, recipients):
         return to(driver(), 'INFO', 'Assignment changed', 'A planned route was removed.')
     if action == 'order.started' and order:
         return to(shipper(), 'INFO', 'Order in progress', f'{number} is on the way.')
+    if action == 'order.completed' and order and (order.booking or {}).get('outcome') == 'NOT_DELIVERED':
+        return (to(shipper(), 'WARNING', 'Order not delivered', f'{number} could not be delivered. Dispatch will contact you to arrange delivery.')
+            + to(dispatch(), 'WARNING', 'Order not delivered', f'{number} was closed as not delivered. Arrange re-delivery or return.'))
     if action == 'order.completed' and order:
         return (to(shipper(), 'INFO', 'Order delivered', f'{number} delivered. Proof of delivery is available.')
             + to(dispatch(), 'INFO', 'Order delivered', f'{number} delivered.'))

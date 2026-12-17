@@ -32,6 +32,8 @@ class MailboxInput(MailboxCheck):
 
 class MailboxView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+    # PASSWORD (app password), or MICROSOFT/GOOGLE when the mailbox signed in with that account.
+    auth_kind: Literal['PASSWORD', 'MICROSOFT', 'GOOGLE'] = 'PASSWORD'
     host: str
     port: int
     username: str
@@ -42,6 +44,17 @@ class MailboxView(BaseModel):
     last_polled_at: datetime | None
     last_error: str | None
     version: int
+
+
+class IntakeImport(Input):
+    """A CSV or XLSX of orders uploaded by the dispatcher for one Shipper; at most 4 MB decoded."""
+    shipper_id: UUID
+    filename: Annotated[str, Field(min_length=1, max_length=255)]
+    content_base64: Annotated[str, Field(min_length=4, max_length=5_400_000)]
+
+
+class MailboxSignIn(BaseModel):
+    authorization_url: str
 
 
 class MailboxCheckResult(BaseModel):
@@ -65,6 +78,10 @@ class IntakeView(BaseModel):
     missing: list[str]
     order_id: UUID | None
     order_number: str | None = None
+    reply_to_order_id: UUID | None = None
+    reply_order_number: str | None = None
+    # CANCEL or CHANGE when the email asks dispatch to cancel or change `reply_to_order_id`.
+    reply_intent: str | None = None
     error_code: str | None
     completion_requested_at: datetime | None = None
     completion_submitted_at: datetime | None = None

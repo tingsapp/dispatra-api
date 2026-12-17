@@ -7,7 +7,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from app.models import now
 from app.services import audit
-from .models import Driver, Route, RouteStop, Order, OrderStop, DutySession, Location, Evidence
+from .models import Driver, Route, RouteStop, Order, OrderStop, DutySession, Location, Evidence, Issue
 from .common import record, version, changed, command, company_lock, dump
 from .dispatch import route_view
 from . import issues
@@ -157,6 +157,15 @@ def validate_pod(db, actor, stop, route, data):
     if stop.data['photo_required'] and 'PHOTO' not in kinds: raise HTTPException(409, 'A delivery photo is required.')
 
 
+def mark_not_delivered(order):
+    """An Order with a failed drop-off closes as Not delivered: the booking snapshot carries the outcome to every view."""
+    order.booking = {**(order.booking or {}), 'outcome': 'NOT_DELIVERED'}
+
+
+def not_delivered(order) -> bool:
+    return (order.booking or {}).get('outcome') == 'NOT_DELIVERED'
+
+
 def complete_stop(db, actor, identity, visit_id, data, key):
     def run():
         company_lock(db, actor)
@@ -175,8 +184,15 @@ def complete_stop(db, actor, identity, visit_id, data, key):
         order = record(db, Order, actor, stop.order_id, True)
         link = 'pickup_id' if stop.kind == 'PICKUP' else 'delivery_id'
         expected = {UUID(i['id']): i['quantity'] for i in order.facts['items'] if i[link] == str(stop.id)}
-        if data.quantities != expected: raise HTTPException(409, 'Confirm all linked quantities; report short or failed loads as an issue.')
-        if stop.kind == 'DROPOFF': validate_pod(db, actor, stop, route, data)
+        if data.outcome == 'NOT_DELIVERED':
+            if stop.kind != 'DROPOFF': raise HTTPException(409, 'Only a delivery can be closed as not delivered.')
+            reported = db.scalar(select(Issue.id).where(Issue.organization_id == actor.organization_id, Issue.order_id == order.id,
+                Issue.stop_id == stop.id, Issue.resolved.is_(False)).limit(1))
+            if not reported: raise HTTPException(409, 'Report why the delivery failed before closing it as not delivered.')
+            mark_not_delivered(order)
+        else:
+            if data.quantities != expected: raise HTTPException(409, 'Confirm all linked quantities; report short or failed loads as an issue.')
+            if stop.kind == 'DROPOFF': validate_pod(db, actor, stop, route, data)
         visit.status, visit.completed_at = 'COMPLETED', data.captured_at
         visit.movements = data.model_dump(mode='json')
         changed(db, actor, visit, 'stop.completed')

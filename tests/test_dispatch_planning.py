@@ -140,6 +140,7 @@ def test_retired_dispatch_zone_lists_are_dropped_and_areas_are_automatic(fleet):
 
 def test_fleet_proposal_has_no_assignment_side_effect_and_approvals_revalidate(fleet):
     w=fleet;first=new_order(w);second=new_order(w)
+    new_order(w,scheduled_at=(now()+timedelta(days=2)).isoformat())  # a later day's pickup is left out of today's plan
     plan=check(w['client'].post(BASE+'/dispatch-plan'))
     assert {r['order_id'] for r in plan}=={first['id'],second['id']}
     assert check(w['client'].get(BASE+'/routes'))==[]
@@ -209,6 +210,7 @@ def test_equivalent_work_is_distributed_across_available_drivers(fleet):
     chosen=[r['candidates'][0] for r in rows]
     assert len({c['driver_id'] for c in chosen})==2
     assert all(c['metrics']['worked_minutes']>=0 and c['metrics']['remaining_minutes']>0 for c in chosen)
+
 
 
 def test_drivers_have_no_shift_and_older_clients_sending_one_are_accepted(fleet):

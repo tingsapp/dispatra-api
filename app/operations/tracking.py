@@ -19,7 +19,7 @@ ISSUE_LABELS = {'FAILED_PICKUP': 'Pickup could not be completed', 'FAILED_DELIVE
 
 def _stage(order, route, mine, next_visit):
     if order.status == 'CANCELLED': return 'CANCELLED'
-    if order.status in {'COMPLETED'}: return 'DELIVERED'
+    if order.status == 'COMPLETED': return 'NOT_DELIVERED' if (order.booking or {}).get('outcome') == 'NOT_DELIVERED' else 'DELIVERED'
     if route is None: return 'BOOKED'
     if route.status == 'PLANNED': return 'ASSIGNED'
     pickups_done = all(v.status == 'COMPLETED' for v, kind in mine if kind == 'PICKUP')
@@ -83,7 +83,9 @@ def order_tracking(db, actor, identity):
         address = stops[str(visit.stop_id)]['address']['text']
         if visit.arrived_at: events.append({'kind': f'{kind}_ARRIVED', 'label': f'{STOP_LABELS[kind][0]} · {address}', 'at': visit.arrived_at})
         if visit.completed_at:
-            label = 'Marked delivered by dispatcher' if (visit.movements or {}).get('completed_by') == 'DISPATCHER' else STOP_LABELS[kind][1]
+            moves = visit.movements or {}
+            if moves.get('outcome') == 'NOT_DELIVERED': label = 'Not delivered'
+            else: label = 'Marked delivered by dispatcher' if moves.get('completed_by') == 'DISPATCHER' else STOP_LABELS[kind][1]
             events.append({'kind': f'{kind}_COMPLETED', 'label': f'{label} · {address}', 'at': visit.completed_at})
     for issue in issues:
         events.append({'kind': 'ISSUE', 'label': ISSUE_LABELS.get(issue.kind, 'Issue reported') + (' (resolved)' if issue.resolved else ''), 'at': issue.created_at})

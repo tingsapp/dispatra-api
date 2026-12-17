@@ -287,12 +287,23 @@ def release(db, actor, identity, data, key):
 
 
 def unassign_order(db, actor, identity, data, key):
-    """Take one Order off its unlocked planned Route. The Route's other Orders stay and are re-planned; a Route left empty is released."""
+    """Take one Order off its unlocked planned Route. The Route's other Orders stay and are re-planned; a Route left empty is released.
+    On a Route already underway (a vehicle breakdown, say) an Order none of whose stops is done leaves it the same way and is New again."""
     def run():
         company_lock(db, actor)
         order = record(db, Order, actor, identity, True); version(order, data.version)
-        if order.status != 'ASSIGNED' or not order.route_id: raise HTTPException(409, 'Only assigned Orders that have not started can be unassigned.')
+        if order.status not in {'ASSIGNED', 'IN_PROGRESS'} or not order.route_id: raise HTTPException(409, 'Only assigned Orders that have not started can be unassigned.')
         route = record(db, Route, actor, order.route_id, True)
+        if route.status == 'IN_PROGRESS':
+            done = db.scalar(select(RouteStop.id).join(OrderStop, OrderStop.id == RouteStop.stop_id).where(RouteStop.organization_id == actor.organization_id,
+                RouteStop.route_id == route.id, OrderStop.order_id == order.id, RouteStop.status == 'COMPLETED').limit(1))
+            if done: raise HTTPException(409, 'The driver already picked up this order. Close it as not delivered, then duplicate it for another driver.')
+            from .orders import leave_route
+            leave_route(db, actor, order, 'route.order_removed')
+            order.status = 'NEW'
+            changed(db, actor, order, 'order.unassigned')
+            return {'order_id': str(order.id), 'order_version': order.version, 'route': route_view(db, actor, route)}
+        if order.status != 'ASSIGNED': raise HTTPException(409, 'Only assigned Orders that have not started can be unassigned.')
         if route.status != 'PLANNED' or route.locked: raise HTTPException(409, 'Driver’s route is locked or underway, so this order can’t be unassigned now.')
         others = list(db.scalars(select(Order).where(Order.organization_id == actor.organization_id, Order.route_id == route.id,
             Order.id != order.id).with_for_update()))

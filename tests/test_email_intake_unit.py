@@ -109,3 +109,19 @@ class Prompt(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Replies(unittest.TestCase):
+    def test_a_reply_keeps_the_ids_it_answers_newest_first(self):
+        from app.intake import mailbox
+        raw = (b'From: Ops <ops@shipper.test>\r\nTo: dispatch@carrier.test\r\nSubject: Re: DDO-2032 on the way\r\nMessage-ID: <reply@shipper.test>\r\n'
+            b'In-Reply-To: <note-2@dispatra.com>\r\nReferences: <booking@shipper.test> <note-2@dispatra.com>\r\n\r\nPlease cancel it.\r\n')
+        self.assertEqual(mailbox.parse(raw).thread, ['<note-2@dispatra.com>', '<booking@shipper.test>'])
+
+    def test_an_email_that_replies_to_nothing_has_no_thread(self):
+        from app.intake import mailbox
+        self.assertEqual(mailbox.parse(b'From: a@b.test\r\nSubject: New pickup\r\n\r\nPlease pick up.\r\n').thread, [])
+
+    def test_order_numbers_are_found_in_subject_and_body(self):
+        from app.intake.service import ORDER_NUMBER
+        self.assertEqual(ORDER_NUMBER.findall('Re: DDO-2032 please move to 3pm (PO 4471, ref ab-123)'), ['DDO-2032'])

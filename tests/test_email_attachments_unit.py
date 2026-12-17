@@ -89,3 +89,12 @@ def test_unsupported_attachment_routes_to_review_without_ai_or_order_creation(mo
 def test_csv_over_thousand_lines_requires_review_instead_of_truncation():
     assert not attachments.valid(b'row\n'*1001,'.csv')
     assert not attachments.valid(b'row\n'*1001,'.tsv')
+
+
+def test_uploaded_order_spreadsheet_uses_attachment_caps():
+    saved=attachments.upload('C:\\Users\\me\\orders.CSV',b'reference,quantity\nA,2\nB,3')
+    assert saved['filename']=='orders.CSV' and saved['mime']=='text/csv'
+    assert base64.b64decode(saved['data'])==b'reference,quantity\nA,2\nB,3'
+    for filename,data,message in [('orders.pdf',b'%PDF-1.7','.csv or .xlsx'),('orders.csv',b'','empty'),
+            ('orders.csv',b'x'*(attachments.MAX_BYTES+1),'4 MB'),('orders.csv',b'row\n'*1001,'1,000 rows'),('orders.xlsx',b'not a zip','could not be read')]:
+        with pytest.raises(ValueError,match=message):attachments.upload(filename,data)

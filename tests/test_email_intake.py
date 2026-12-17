@@ -534,6 +534,41 @@ def test_multiple_orders_split_independently_and_retry_never_duplicates_siblings
     with owner_engine.connect() as db:assert db.scalar(text('SELECT count(*) FROM orders'))==3
 
 
+def test_uploaded_spreadsheet_is_split_into_orders_and_drafts_without_a_mailbox(agent,monkeypatch):
+    import base64
+    client=agent['client'];captured=[]
+    def sheet_extract(email,context):
+        captured.append(email)
+        return extract.ExtractionBatch(summary='Two rows',orders=[facts(reference='ROW-1'),facts(reference='ROW-2',items=[dict(facts().items[0].model_dump(),weight_each=None)])])
+    monkeypatch.setattr(extract,'extract',sheet_extract)
+    # Processing and booking never need the connected mailbox.
+    with owner_engine.begin() as db:db.execute(text('DELETE FROM mailbox_connections'))
+    csv=b'reference,quantity,weight_lb\nROW-1,2,22\nROW-2,2,\n'
+    body={'shipper_id':agent['shipper']['id'],'filename':'orders.csv','content_base64':base64.b64encode(csv).decode()}
+    key={'Idempotency-Key':str(uuid4())}
+    queued=check(client.post(INTAKE+'/import',json=body,headers=key),202)
+    assert queued['status']=='RECEIVED' and queued['subject']=='Imported file: orders.csv' and queued['shipper_name']=='Fresh Test'
+    assert check(client.post(INTAKE+'/import',json=body,headers=key),202)['id']==queued['id']
+    worker.cycle()
+    [email]=captured
+    assert email['attachments'][0]['filename']=='orders.csv' and base64.b64decode(email['attachments'][0]['data'])==csv
+    rows=queue(client);assert len(rows)==2
+    created=next(row for row in rows if row['status']=='ORDER_CREATED')
+    [review]=[row for row in rows if row['status']=='NEEDS_REVIEW'];assert review['missing']==['Item 1: weight']
+    order=check(client.get(BASE+f'/orders/{created["order_id"]}'))
+    assert order['source']=='EMAIL' and order['shipper_id']==agent['shipper']['id'] and order['facts']['external_reference']=='ROW-1'
+    with owner_engine.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM email_intakes WHERE message_id LIKE '<upload:%'"))==1
+        assert db.scalar(text('SELECT count(*) FROM orders'))==1
+        assert 'ROW-1' not in db.scalar(text('SELECT attachment_secret FROM email_intakes WHERE attachment_secret IS NOT NULL'))
+    # Only csv/xlsx within the email caps, only an active company Shipper, only the dispatcher.
+    assert post(client,INTAKE+'/import',body|{'filename':'orders.pdf'}).status_code==422
+    assert post(client,INTAKE+'/import',body|{'content_base64':'not base64!'}).status_code==422
+    assert post(client,INTAKE+'/import',body|{'shipper_id':str(uuid4())}).status_code==404
+    login(client,'customer','acme','alice@example.com',agent['shipper']['initial_password'])
+    assert post(client,INTAKE+'/import',body).status_code==403
+
+
 def test_matched_shipper_without_warehouse_reports_missing_pickup():
     context = {'time_zone': 'America/Vancouver', 'services': [{'id': str(uuid4()), 'code': 'same', 'name': 'Same Day'}],
         'vehicle_types': [], 'default_service_id': None,
@@ -541,3 +576,73 @@ def test_matched_shipper_without_warehouse_reports_missing_pickup():
     draft, missing = booking.build(facts(service='Same Day'), context, lambda t, p: {'text': t, 'latitude': 49.2, 'longitude': -123.1})
     assert draft['shipper_id'] == context['shipper']['id']
     assert missing == ["Pickup address: the Shipper's warehouse address"]
+
+
+def test_reply_asking_to_cancel_an_order_becomes_a_review_linked_to_it(agent, monkeypatch):
+    client, inbox = agent['client'], agent['inbox']
+    inbox.add(raw_email(message_id='<booking-9@example.com>'))
+    worker.cycle()
+    [booked] = queue(client)
+    calls = []
+    def classify(email, order):
+        calls.append(order['number'])
+        return extract.ReplyIntent(intent='CANCEL', request='Cancel the delivery; the customer closed today.')
+    monkeypatch.setattr(extract, 'classify_reply', classify)
+    reply = EmailMessage()
+    reply['From'] = 'Alice <alice@example.com>'; reply['To'] = 'orders@acme.test'; reply['Subject'] = 'Re: Delivery tomorrow'
+    reply['Message-ID'] = '<reply-9@example.com>'; reply['In-Reply-To'] = '<booking-9@example.com>'; reply['References'] = '<booking-9@example.com>'
+    reply['Date'] = 'Mon, 05 Oct 2026 10:00:00 -0700'; reply.set_content('Please cancel this one.')
+    inbox.add(reply.as_bytes())
+    worker.cycle()
+    item = next(row for row in queue(client, 'NEEDS_REVIEW') if row['subject'] == 'Re: Delivery tomorrow')
+    assert calls == [booked['order_number']]
+    assert item['reply_to_order_id'] == booked['order_id'] and item['reply_order_number'] == booked['order_number']
+    assert item['reply_intent'] == 'CANCEL' and item['draft'] is None and item['order_id'] is None
+    assert item['summary'].startswith(f"Asks to cancel {booked['order_number']}")
+    # Nothing is applied automatically: the Order is still open.
+    assert check(client.get(BASE + f"/orders/{booked['order_id']}"))['status'] == 'NEW'
+    with owner_engine.connect() as db:
+        assert db.execute(text("SELECT count(*) FROM orders")).scalar() == 1
+
+
+def test_reply_naming_an_order_number_that_is_not_a_change_is_read_as_usual(agent, monkeypatch):
+    client, inbox = agent['client'], agent['inbox']
+    inbox.add(raw_email(message_id='<booking-10@example.com>'))
+    worker.cycle()
+    [booked] = queue(client)
+    monkeypatch.setattr(extract, 'classify_reply', lambda email, order: extract.ReplyIntent(intent='OTHER', request='Thanks.'))
+    agent['extracted']['value'] = facts(is_order_request=False, summary='A thank-you note.')
+    inbox.add(raw_email(subject=f"Thanks for {booked['order_number']}", body='Thank you!'))
+    worker.cycle()
+    item = next(row for row in queue(client, 'NOT_AN_ORDER'))
+    assert item['reply_order_number'] == booked['order_number'] and item['reply_intent'] is None
+
+
+def test_microsoft_sign_in_saves_the_mailbox_with_tokens_and_returns_to_settings(agent, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from app.intake import oauth
+    client = agent['client']
+    monkeypatch.setenv('CONNECTOR_PUBLIC_ORIGIN', 'https://app.dispatra.test')
+    monkeypatch.setenv('MICROSOFT_MAIL_CLIENT_ID', 'ms-app'); monkeypatch.setenv('MICROSOFT_MAIL_CLIENT_SECRET', 'ms-secret')
+    logins = []
+    monkeypatch.setattr(oauth, 'exchange', lambda provider, code, verifier, origin: ('dispatch@carrier.test', {'access_token': 'a1', 'refresh_token': 'r1', 'expires_at': '2999-01-01T00:00:00+00:00'}))
+    monkeypatch.setattr(mailbox, 'check', lambda host, port, username, password, folder: logins.append(('imap', host, username, password)))
+    monkeypatch.setattr(mailbox, 'check_smtp', lambda host, port, username, password: logins.append(('smtp', host, username, password)))
+    url = check(client.post(INTAKE + '/mailbox/sign-in/microsoft'))['authorization_url']
+    state = parse_qs(urlsplit(url).query)['state'][0]
+    forward = client.get(f'/api/v1/mailbox-oauth/callback?state={state}&code=abc', follow_redirects=False)
+    assert forward.status_code == 303 and forward.headers['location'].startswith('https://app.dispatra.test/api/v1/companies/acme/email-intake/mailbox/sign-in/finish?')
+    done = client.get(INTAKE + '/mailbox/sign-in/finish?' + urlsplit(forward.headers['location']).query, follow_redirects=False)
+    assert done.status_code == 303 and done.headers['location'] == 'https://app.dispatra.test/acme/settings?tab=mailbox&mailbox=CONNECTED'
+    assert logins == [('imap', 'outlook.office365.com', 'dispatch@carrier.test', oauth.Bearer('a1')), ('smtp', 'smtp.office365.com', 'dispatch@carrier.test', oauth.Bearer('a1'))]
+    saved = check(client.get(INTAKE + '/mailbox'))
+    assert (saved['auth_kind'], saved['username'], saved['host'], saved['smtp_port']) == ('MICROSOFT', 'dispatch@carrier.test', 'outlook.office365.com', 587)
+    # Turning reading off keeps the sign-in; switching to another address needs a new sign-in or an app password.
+    body = {k: saved[k] for k in ('host', 'port', 'username', 'folder', 'smtp_host', 'smtp_port')} | {'enabled': False, 'version': saved['version']}
+    kept = check(client.put(INTAKE + '/mailbox', json=body, headers={'Idempotency-Key': str(uuid4())}))
+    assert kept['auth_kind'] == 'MICROSOFT' and kept['enabled'] is False
+    moved = client.put(INTAKE + '/mailbox', json=body | {'username': 'other@carrier.test', 'version': kept['version']}, headers={'Idempotency-Key': str(uuid4())})
+    assert moved.status_code == 422
+    # A replayed or foreign state is refused.
+    login(client, 'dispatch', 'acme', 'dispatcher')
+    assert client.get(INTAKE + '/mailbox/sign-in/finish?state=' + 'x' * 40 + '&code=abc', follow_redirects=False).status_code == 400

@@ -32,6 +32,24 @@ def valid(payload,extension):
     except (zipfile.BadZipFile,RuntimeError,OSError): return False
 
 
+IMPORT_TYPES=('.csv','.xlsx')
+
+
+def safe_name(filename):
+    name=PurePosixPath((filename or 'attachment').replace('\\','/')).name
+    return re.sub(r'[\x00-\x1f\x7f]','',name)[:160]
+
+
+def upload(filename,payload):
+    """A dispatcher-uploaded order spreadsheet, held to the same caps and checks as an emailed one."""
+    name=safe_name(filename);extension=PurePosixPath(name).suffix.lower()
+    if extension not in IMPORT_TYPES: raise ValueError('Upload a .csv or .xlsx file.')
+    if not payload: raise ValueError('The file is empty.')
+    if len(payload)>MAX_BYTES: raise ValueError('The file is larger than 4 MB.')
+    if not valid(payload,extension): raise ValueError('The file could not be read: it has more than 1,000 rows, pictures or macros.')
+    return {'filename':name,'mime':TYPES[extension],'data':base64.b64encode(payload).decode('ascii')}
+
+
 def collect(message):
     files=[];total=0
     for part in message.walk():
@@ -42,8 +60,7 @@ def collect(message):
         if len(files)>=MAX_FILES: return [{'error':'Attachments exceed the five-file processing limit.'}]
         if part.is_multipart():
             files.append({'error':'An attached message or archive requires review.'});continue
-        name=PurePosixPath((filename or 'attachment').replace('\\','/')).name
-        name=re.sub(r'[\x00-\x1f\x7f]','',name)[:160]
+        name=safe_name(filename)
         extension=PurePosixPath(name).suffix.lower();mime=TYPES.get(extension);payload=part.get_payload(decode=True)
         if mime is None or not payload:
             files.append({'error':'An unsupported or empty attachment requires review.'});continue

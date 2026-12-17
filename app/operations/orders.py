@@ -101,6 +101,7 @@ def booking_snapshot(db, actor, booking, previous=None):
                 driver = record(db, Driver, actor, profile.assigned_driver_id)
                 assigned = {'id': str(driver.id), 'name': driver.name}
     if assigned: snapshot['assigned_driver'] = assigned
+    if previous and previous.get('outcome'): snapshot['outcome'] = previous['outcome']
     return snapshot
 
 
@@ -239,14 +240,17 @@ def cancel_order(db, actor, identity, data, key):
         row = visible_order(db, actor, identity, True); version(row, data.version)
         if row.status in {'COMPLETED', 'CANCELLED'}: raise HTTPException(409, f'This order is already {row.status.lower()}.')
         if row.status != 'NEW' and actor.role != 'DISPATCHER': raise HTTPException(409, 'Only unassigned orders can be cancelled. Contact dispatch to cancel it.')
+        if row.route_id and db.scalar(select(RouteStop.id).join(OrderStop, OrderStop.id == RouteStop.stop_id).where(
+                RouteStop.organization_id == actor.organization_id, OrderStop.order_id == row.id, RouteStop.status == 'COMPLETED').limit(1)):
+            raise HTTPException(409, 'The driver already completed a stop of this order. Close it as not delivered instead of cancelling.')
         if row.route_id: leave_route(db, actor, row)
         row.status = 'CANCELLED'; changed(db, actor, row, 'order.cancelled')
         return order_view(row, actor)
     return command(db, actor, key, 'order-cancel:' + str(identity), data.model_dump(), run)
 
 
-def leave_route(db, actor, row):
-    """A cancelled Order's visits leave its Route; the others keep their sequence and a Route with no open Order closes."""
+def leave_route(db, actor, row, action='route.order_cancelled'):
+    """A cancelled or unassigned Order's visits leave its Route; the others keep their sequence and a Route with no open Order closes."""
     tenant = actor.organization_id
     route = record(db, Route, actor, row.route_id, True)
     stop_ids = set(db.scalars(select(OrderStop.id).where(OrderStop.organization_id == tenant, OrderStop.order_id == row.id)))
@@ -266,7 +270,7 @@ def leave_route(db, actor, row):
     elif 'COMPLETED' in others: route.status, route.completed_at = 'COMPLETED', now()
     else: route.status, route.locked = 'CANCELLED', False
     route.plan, route.generation = plan, route.generation + 1
-    changed(db, actor, route, 'route.order_cancelled')
+    changed(db, actor, route, action)
     if route.status == 'COMPLETED': changed(db, actor, route, 'route.completed')
 
 
@@ -298,7 +302,7 @@ def restore_order(db, actor, identity, data, key):
 
 
 def complete_order(db, actor, identity, data, key):
-    """Dispatcher override: close an assigned Order's remaining visits without driver POD."""
+    """Dispatcher override: close an assigned Order's remaining visits without driver POD, as delivered or as not delivered."""
     def run():
         company_lock(db, actor)
         row = visible_order(db, actor, identity, True); version(row, data.version)
@@ -310,8 +314,11 @@ def complete_order(db, actor, identity, data, key):
             RouteStop.route_id == route.id, OrderStop.order_id == row.id, RouteStop.status != 'COMPLETED').with_for_update(of=RouteStop)))
         for visit in visits:
             visit.status, visit.completed_at = 'COMPLETED', completed_at
-            visit.movements = {**(visit.movements or {}), 'completed_by': 'DISPATCHER'}
+            visit.movements = {**(visit.movements or {}), 'completed_by': 'DISPATCHER', 'outcome': data.outcome}
             changed(db, actor, visit, 'stop.completed')
+        if data.outcome == 'NOT_DELIVERED':
+            from .execution import mark_not_delivered
+            mark_not_delivered(row)
         from .issues import complete
         complete(db, actor, row, completed_at)
         remaining = db.scalar(select(Order.id).where(Order.organization_id == actor.organization_id, Order.route_id == route.id,

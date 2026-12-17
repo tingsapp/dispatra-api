@@ -46,6 +46,8 @@ class Parsed:
     body: str
     sender_verified: bool
     attachments: list = field(default_factory=list)
+    # Message-IDs this email replies to (In-Reply-To, then References), newest first.
+    thread: list = field(default_factory=list)
 
 
 def _public(host, port):
@@ -61,7 +63,10 @@ def connect(host, port, username, password, timeout=20):
     try:
         client = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=timeout)
     except (OSError, ssl.SSLError): raise MailboxError('CONNECTION_FAILED') from None
-    try: client.login(username, password)
+    try:
+        from .oauth import Bearer, xoauth2
+        if isinstance(password, Bearer): client.authenticate('XOAUTH2', lambda _: xoauth2(username, password).encode())
+        else: client.login(username, password)
     except imaplib.IMAP4.error:
         _close(client)
         raise MailboxError('AUTHENTICATION_FAILED') from None
@@ -189,8 +194,9 @@ def parse(raw: bytes) -> Parsed:
     try: body = _body(message)
     except (KeyError, LookupError, ValueError, AttributeError): body = ''
     address = address.strip().lower()[:254]
+    thread = list(dict.fromkeys(re.findall(r'<[^<>\s]{1,990}>', header('In-Reply-To') + ' ' + ' '.join(reversed(header('References').split())))))[:20]
     return Parsed(message_id, address, name.strip()[:160], header('Subject')[:500], received, body,
-        authenticated(str(results[0]) if results else '', address), _attachments(message))
+        authenticated(str(results[0]) if results else '', address), _attachments(message), thread)
 
 
 def check_smtp(host, port, username, password):

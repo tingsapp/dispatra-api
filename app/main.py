@@ -136,8 +136,9 @@ from .events.routes import router as events_router
 app.include_router(events_router)
 from .events.websocket import router as websocket_router
 app.include_router(websocket_router)
-from .intake.routes import router as intake_router
+from .intake.routes import router as intake_router, sign_in_router as mailbox_sign_in_router
 app.include_router(intake_router)
+app.include_router(mailbox_sign_in_router)
 from .dispatch.routes import router as dispatch_router
 app.include_router(dispatch_router)
 from .chat.routes import router as chat_router

@@ -53,11 +53,14 @@ def _transition(db, event, status, error_code=None):
 
 def company_account(db, organization_id):
     """The company's mailbox as an SMTP account, or None for the platform account."""
-    from app.intake import vault
     from app.intake.models import MailboxConnection
     row = db.scalar(select(MailboxConnection).where(MailboxConnection.organization_id == organization_id))
     if row is None: return None
-    return smtp_transport.Account(row.smtp_host, row.smtp_port, row.username, vault.unseal(row.secret),
+    from app.intake import oauth
+    try: password = oauth.credential(row)
+    # A revoked Microsoft/Google sign-in fails the login, so the delivery is reported as an SMTP authentication failure.
+    except oauth.SignInFailed: password = oauth.Bearer('')
+    return smtp_transport.Account(row.smtp_host, row.smtp_port, row.username, password,
         db.get(Organization, organization_id).name, company=True)
 
 

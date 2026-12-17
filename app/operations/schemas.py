@@ -622,8 +622,15 @@ class NextStopPreview(BaseModel):
     visits: list[NextStopVisit]
 
 
+class OrderCompletion(Version):
+    """Dispatcher override: DELIVERED closes remaining visits as delivered, NOT_DELIVERED as failed with the cargo on the vehicle."""
+    outcome: Literal['DELIVERED', 'NOT_DELIVERED'] = 'DELIVERED'
+
+
 class StopCommand(RouteCommand):
     quantities: dict[UUID, int]
+    # NOT_DELIVERED closes a drop-off whose delivery failed; the cargo stays on the vehicle and the stop's open report explains why.
+    outcome: Literal['DELIVERED', 'NOT_DELIVERED'] = 'DELIVERED'
     recipient_name: str = Field(default='', max_length=160)
     unattended: bool = False
     safe_placement: bool = False
@@ -1031,6 +1038,8 @@ class DriverOrderView(BaseModel):
     # Same-Day: booked times are suggestions, so the app never shows the Order's stops late.
     same_day: bool = False
     load_size: LoadSize | None = None
+    # NOT_DELIVERED: closed after a failed delivery, the cargo still on the vehicle.
+    outcome: Literal['DELIVERED', 'NOT_DELIVERED'] | None = None
     shipper: DriverShipperContact
     stops: list[DriverOrderStop]
     items: list[ItemInput]
@@ -1242,7 +1251,7 @@ class TrackingView(BaseModel):
     """Order tracking for its Shipper or a dispatcher; `location` is present only while `live` and fresh."""
     order_id: UUID
     status: str
-    stage: Literal['BOOKED', 'ASSIGNED', 'TO_PICKUP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']
+    stage: Literal['BOOKED', 'ASSIGNED', 'TO_PICKUP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED', 'NOT_DELIVERED', 'CANCELLED']
     dedicated: bool
     driver: TrackingDriver | None
     stops: list[TrackingStop]
