@@ -22795,8 +22795,18 @@
           }
         ],
         "responses": {
-          "307": {
-            "description": "Successful Response"
+          "200": {
+            "description": "A page that continues to the finish step",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {

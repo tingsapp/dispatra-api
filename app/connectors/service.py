@@ -59,8 +59,9 @@ def require_profile(db,provider):
 def origin():
     value=os.environ.get('CONNECTOR_PUBLIC_ORIGIN','').rstrip('/')
     p=urlsplit(value)
-    # Must be explicitly configured: Host headers and submitted redirect URLs are not trusted.
-    if p.scheme!='https' or not p.hostname or p.path or p.query or p.fragment or p.username:raise HTTPException(503,'Connector authorization is not activated yet.')
+    # Must be explicitly configured: Host headers and submitted redirect URLs are not trusted. Plain http only for a local
+    # server (localhost), which Google and Microsoft also accept as a redirect.
+    if (p.scheme!='https' and not (p.scheme=='http' and p.hostname in ('localhost','127.0.0.1'))) or not p.hostname or p.path or p.query or p.fragment or p.username:raise HTTPException(503,'Connector authorization is not activated yet.')
     return value
 
 def callback_url(slug,provider):return f'{origin()}/api/v1/companies/{slug}/integrations/connectors/{provider}/callback'

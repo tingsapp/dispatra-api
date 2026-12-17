@@ -49,10 +49,10 @@ class AssignmentLimitTests(unittest.TestCase):
     def test_no_on_time_sequence_gives_the_least_late_plan(self):
         start = now()
         place = lambda lat: {'latitude': lat, 'longitude': -123.1}
-        # 0.1 degrees of latitude is about 11 km, 19 min at the 35 km/h estimate.
+        # 0.1 degrees of latitude is about 11 km, 31 min at the city estimate (× 1.4 for streets, 30 km/h).
         stops = [{'id': 'p', 'kind': 'PICKUP', 'address': place(49.2), 'service_minutes': 0},
             {'id': 'a', 'kind': 'DROPOFF', 'address': place(49.3), 'service_minutes': 0, 'window_end': (start + timedelta(minutes=5)).isoformat()},
-            {'id': 'b', 'kind': 'DROPOFF', 'address': place(49.4), 'service_minutes': 0, 'window_end': (start + timedelta(minutes=60)).isoformat()}]
+            {'id': 'b', 'kind': 'DROPOFF', 'address': place(49.4), 'service_minutes': 0, 'window_end': (start + timedelta(minutes=90)).isoformat()}]
         items = [{'pickup_id': 'p', 'delivery_id': d, 'quantity': '1', 'weight_kg': '1', 'length_cm': '10', 'width_cm': '10', 'height_cm': '10'} for d in 'ab']
         vehicle = {'payload_kg': '100', 'volume_m3': '10', 'length_cm': '100', 'width_cm': '100', 'height_cm': '100'}
         with self.assertRaises(HTTPException) as refused:
@@ -60,9 +60,9 @@ class AssignmentLimitTests(unittest.TestCase):
         self.assertEqual(refused.exception.detail, 'No route fits the capacity, time windows and work time.')
         plan = routing.optimize(stops, items, vehicle, start, None, 480, origin=place(49.2), allow_late=True)
         self.assertEqual([v['stop_id'] for v in plan['stops']], ['p', 'a', 'b'])
-        self.assertTrue(10 < plan['late_minutes'] < 20)
+        self.assertTrue(20 < plan['late_minutes'] < 30)
         self.assertEqual(plan['late_minutes'], plan['stops'][1]['late_minutes'])
-        self.assertTrue(30 < plan['travel_minutes'] < 45)
+        self.assertTrue(55 < plan['travel_minutes'] < 70)
         # Work time stays hard: a late plan never runs past it.
         with self.assertRaises(HTTPException):
             routing.optimize(stops, items, vehicle, start, None, 20, origin=place(49.2), allow_late=True)

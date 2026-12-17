@@ -5,7 +5,8 @@ import json
 from typing import Annotated
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
+from html import escape
 from urllib.parse import urlencode
 from sqlalchemy import select
 from app import auth
@@ -28,13 +29,17 @@ router = APIRouter(prefix='/api/v1/companies/{slug}/email-intake', tags=['Order 
 sign_in_router = APIRouter(prefix='/api/v1/mailbox-oauth', tags=['Order agent'])
 
 
-@sign_in_router.get('/callback', response_class=RedirectResponse)
+@sign_in_router.get('/callback', response_model=None, responses={200: {'description': 'A page that continues to the finish step', 'content': {'text/html': {'schema': {'type': 'string'}}}}})
 def mailbox_sign_in_callback(state: Annotated[str, Query(min_length=20, max_length=2000)],
         code: Annotated[str, Query(max_length=4096)] = '', error: Annotated[str, Query(max_length=200)] = ''):
     from app.connectors.service import origin
     slug = oauth.read_state(state)['s']
     query = urlencode({'state': state, 'code': code, 'error': error})
-    return RedirectResponse(f'{origin()}/api/v1/companies/{slug}/email-intake/mailbox/sign-in/finish?{query}', status_code=303, headers={'Referrer-Policy': 'no-referrer'})
+    # Browsers withhold the strict session cookie on a redirect chain that began at the provider, so the finish step is
+    # reached by a navigation from this page instead of a 303.
+    url = escape(f'{origin()}/api/v1/companies/{slug}/email-intake/mailbox/sign-in/finish?{query}')
+    return HTMLResponse(f'<!doctype html><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url={url}"><a href="{url}">Continue</a>',
+        headers={'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store'})
 Dispatcher = Annotated[User, Depends(auth.dispatcher)]
 MESSAGES = {'HOST_NOT_FOUND': 'Mailbox server was not found.', 'HOST_NOT_ALLOWED': 'Mailbox server address is not allowed.',
     'CONNECTION_FAILED': 'Could not connect to the mailbox server.', 'AUTHENTICATION_FAILED': 'Mailbox sign-in failed. Check the username and app password.',

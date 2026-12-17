@@ -619,6 +619,7 @@ def test_reply_naming_an_order_number_that_is_not_a_change_is_read_as_usual(agen
 
 
 def test_microsoft_sign_in_saves_the_mailbox_with_tokens_and_returns_to_settings(agent, monkeypatch):
+    import html, re
     from urllib.parse import parse_qs, urlsplit
     from app.intake import oauth
     client = agent['client']
@@ -631,8 +632,9 @@ def test_microsoft_sign_in_saves_the_mailbox_with_tokens_and_returns_to_settings
     url = check(client.post(INTAKE + '/mailbox/sign-in/microsoft'))['authorization_url']
     state = parse_qs(urlsplit(url).query)['state'][0]
     forward = client.get(f'/api/v1/mailbox-oauth/callback?state={state}&code=abc', follow_redirects=False)
-    assert forward.status_code == 303 and forward.headers['location'].startswith('https://app.dispatra.test/api/v1/companies/acme/email-intake/mailbox/sign-in/finish?')
-    done = client.get(INTAKE + '/mailbox/sign-in/finish?' + urlsplit(forward.headers['location']).query, follow_redirects=False)
+    target = html.unescape(re.search(r'url=([^"]+)"', forward.text)[1])
+    assert forward.status_code == 200 and target.startswith('https://app.dispatra.test/api/v1/companies/acme/email-intake/mailbox/sign-in/finish?')
+    done = client.get(INTAKE + '/mailbox/sign-in/finish?' + urlsplit(target).query, follow_redirects=False)
     assert done.status_code == 303 and done.headers['location'] == 'https://app.dispatra.test/acme/settings?tab=mailbox&mailbox=CONNECTED'
     assert logins == [('imap', 'outlook.office365.com', 'dispatch@carrier.test', oauth.Bearer('a1')), ('smtp', 'smtp.office365.com', 'dispatch@carrier.test', oauth.Bearer('a1'))]
     saved = check(client.get(INTAKE + '/mailbox'))

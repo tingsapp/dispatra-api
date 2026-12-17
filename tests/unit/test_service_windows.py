@@ -122,7 +122,7 @@ class DirectRouteTests(unittest.TestCase):
         start = now()
         place = lambda lat: {'latitude': lat, 'longitude': -123.1}
         # Both loads ride together but deliver in opposite directions; only one can be on time.
-        late = (start + timedelta(minutes=30)).isoformat()
+        late = (start + timedelta(minutes=45)).isoformat()
         stops = [{'id': 'dp', 'kind': 'PICKUP', 'address': place(49.20), 'direct': 'D'}, {'id': 'dd', 'kind': 'DROPOFF', 'address': place(49.30), 'direct': 'D', 'window_end': late},
             {'id': 'op', 'kind': 'PICKUP', 'address': place(49.20)}, {'id': 'od', 'kind': 'DROPOFF', 'address': place(49.10), 'window_end': late}]
         items = [{'pickup_id': p, 'delivery_id': d, 'quantity': '1', 'weight_kg': '1', 'length_cm': '10', 'width_cm': '10', 'height_cm': '10'} for p, d in (('dp', 'dd'), ('op', 'od'))]

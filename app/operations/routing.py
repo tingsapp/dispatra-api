@@ -10,6 +10,12 @@ from itertools import permutations
 from fastapi import HTTPException
 
 
+# Without a road provider, driving is estimated from straight-line distance: streets add about 40% to it, and city
+# driving averages about 30 km/h. A straight line at highway-like speed made a driver across downtown look minutes away.
+ROAD_FACTOR = 1.4
+CITY_KPH = 30
+
+
 def travel_minutes(a, b):
     if any(p.get('latitude') is None or p.get('longitude') is None for p in (a,b)):
         raise HTTPException(409, 'Every stop needs verified coordinates for route planning.')
@@ -18,7 +24,7 @@ def travel_minutes(a, b):
     delta_lon = math.radians(b['longitude'] - a['longitude'])
     h = math.sin(delta_lat/2)**2 + math.cos(lat1)*math.cos(lat2)*math.sin(delta_lon/2)**2
     km = 6371 * 2 * math.asin(min(1, math.sqrt(h)))
-    return km / 35 * 60
+    return km * ROAD_FACTOR / CITY_KPH * 60
 
 
 def fits_item(item, vehicle):
@@ -96,5 +102,5 @@ def optimize(stops, items, vehicle, start, deadline, max_work_minutes, travel_ta
         late_ok, explored = True, 0
         visit([], set(stop_map), start, load, 0, [])
     if best is None: raise HTTPException(409, 'No route fits the capacity, time windows and work time.')
-    return {'stops': best, 'travel_minutes': round(best_travel,2), 'late_minutes': round(sum(v.get('late_minutes', 0) for v in best), 1), 'travel_basis': 'GOOGLE_ROADS_NO_TRAFFIC' if travel_table is not None else 'DEMO_GEODESIC_35_KPH',
+    return {'stops': best, 'travel_minutes': round(best_travel,2), 'late_minutes': round(sum(v.get('late_minutes', 0) for v in best), 1), 'travel_basis': 'GOOGLE_ROADS_NO_TRAFFIC' if travel_table is not None else 'DEMO_CITY_ESTIMATE',
         'is_road_eta': travel_table is not None, 'search_complete': explored <= budget, 'explored': min(explored,budget), 'planned_at': start.isoformat()}
