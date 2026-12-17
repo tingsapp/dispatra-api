@@ -936,3 +936,7 @@ Email intake matching (2026-10-30): sender email matching now trims whitespace a
 Checks: changed API modules compile; assistant unit suite 34/34 passes. PostgreSQL lifecycle integration suite could not run because TEST_OWNER_DATABASE_URL/TEST_DATABASE_URL are not configured; no server release.
 2026-11-21: Added password-reset request/code models and migration 0076 for driver forgotten-password recovery. Existing login sessions are revoked and active duty closes on confirmed reset.
 Checks: API password-reset modules compile; PostgreSQL migration and disposable database integration tests remain pending.
+Published 2026-12-17T18:49Z as import_postal_20261217: API aa774a3 and web 6ebe9bd over API e8b341e / web 135b9f5. An exact civic number, street and city wins over a mistyped postal code (import row 800 Robson St, V6Z 3B7 -> V6E 1A7); imported drafts show "From import" and their file. No migration.
+Checks: server unit gate candidate 235 passed (live 234); live verify() places 800 Robson St as V6E 1A7. Backup /var/backups/dispatra/import-postal-20261217T184902Z; staged work/import-postal-release-20261217.
+Published 2026-12-17T18:59Z as spread_work_20261217: API 9cbcdd6 and web 63524d2 over API aa774a3 / web 6ebe9bd. Spread work setting (default off) and its Settings switch. No migration.
+Checks: server unit gate candidate 238 passed (live 235); deploy checks passed; services active, availability ok. Backup /var/backups/dispatra/spread-work-20261217T185818Z; staged work/spread-work-release-20261217.
