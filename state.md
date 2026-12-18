@@ -1,3 +1,6 @@
+Published 2026-12-18T05:38Z as stop_reasons_20261218: API 5530d72 (built-in stop reasons Location closed and Failed attempt: no one on site; saved lists get them on read) and web 751e5b8 (schema only), over API ec449ef / web c1ea64d. No migration (0085). Driver de2fa51 (offline reasons) and 0c4507d (scanning) not on phones until a native build.
+Checks: live API files matched ec449ef before release; server unit gate live 241 / candidate 243 passed; deploy checks passed; services active, no API errors; the live company's 11 saved reasons read as 13 with both new ones. Backup /var/backups/dispatra/stop-reasons-20261218T053732Z; stage ../work/stop-reasons-release-20261218.
+
 2026-12-18: Built-in stop reasons Location closed and Failed attempt: no one on site (serious, shipper's, AUTO charge; FAILED_PICKUP at pickups, FAILED_DELIVERY at drop-offs). Saved lists get them on read via `stop_reasons_version`/`with_added`. openapi.json regenerated.
 Checks: `pytest --noconftest` reason policy, extra time, stop time and 4 related unit files 62/62. test_order_watch default count updated to 13 (not run: no test DB). Not released.
 
