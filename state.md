@@ -1,3 +1,6 @@
+Published 2026-12-18T05:07Z as labels_20261218: API ec449ef (optional label scans on stop completion, counted on delivery proof) and web c1ea64d (Print menu in order details: shipping labels and bill of lading), over API 9cbcdd6 / web 63524d2. No migration (0085). Driver unchanged on phones (scanning 0c4507d needs a native build).
+Checks: live API files matched 9cbcdd6 before release; server unit gate live 238 / candidate 241 passed; deploy checks passed; services active, ready, no API errors; live serves the new bundle. Backup /var/backups/dispatra/labels-20261218T050655Z; stage ../work/labels-release-20261218.
+
 2026-12-18: Label scans: `StopCommand.scanned` (optional, deduplicated, ≤2000 codes of ≤120 chars) is stored with the visit's movements; delivery proof reports `labels_scanned`/`labels` per drop-off from `operations/labels.py` (`{order number}-{item}-{piece}`, item = its place in the Order's items, both from 1). Scans never block a stop. OpenAPI regenerated.
 Checks: tests/unit/test_label_scans.py 3/3 and test_unattended_delivery 2/2 (run with --noconftest; no test DB). Not released.
 
