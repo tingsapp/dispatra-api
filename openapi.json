@@ -37551,6 +37551,22 @@
             },
             "type": "array",
             "title": "Evidence"
+          },
+          "labels_scanned": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Labels Scanned"
+          },
+          "labels": {
+            "type": "integer",
+            "title": "Labels",
+            "default": 0
           }
         },
         "type": "object",
@@ -46711,6 +46727,16 @@
             "type": "array",
             "maxItems": 10,
             "title": "Evidence Ids"
+          },
+          "scanned": {
+            "items": {
+              "type": "string",
+              "maxLength": 120,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "title": "Scanned"
           },
           "captured_at": {
             "type": "string",

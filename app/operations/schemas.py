@@ -637,7 +637,12 @@ class StopCommand(RouteCommand):
     unattended: bool = False
     safe_placement: bool = False
     evidence_ids: list[UUID] = Field(default_factory=list, max_length=10)
+    # Label barcodes the driver scanned at the stop, an optional check that never blocks completion.
+    scanned: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(default_factory=list, max_length=2000)
     captured_at: AwareDatetime
+    @field_validator('scanned')
+    @classmethod
+    def distinct_scans(cls, codes): return list(dict.fromkeys(code.strip() for code in codes if code.strip()))
 
 
 class EvidenceInput(Input):
@@ -1193,6 +1198,9 @@ class DeliveryProofView(BaseModel):
     unattended: bool
     completed_by_dispatcher: bool = False
     evidence: list[ProofEvidence]
+    # Labels scanned at the drop-off that belong to it, and how many it has; None when the driver did not scan.
+    labels_scanned: int | None = None
+    labels: int = 0
 
 
 class ProgressUpdateView(BaseModel):

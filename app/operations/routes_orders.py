@@ -199,6 +199,7 @@ def resolve_issue(slug: str, identity: UUID, data: IssueResolve, db: DB, idempot
 @router.get('/orders/{identity}/delivery-proof', response_model=list[DeliveryProofView])
 def delivery_proof(slug: str, identity: UUID, db: DB, user: User = Depends(booking_actor)):
     from .models import OrderStop, RouteStop, Evidence
+    from .labels import scan_count
     order=orders.visible_order(db,user,identity)
     visits=db.execute(select(RouteStop,OrderStop).join(OrderStop,OrderStop.id == RouteStop.stop_id).where(
         RouteStop.organization_id == user.organization_id,OrderStop.order_id == order.id,
@@ -212,6 +213,7 @@ def delivery_proof(slug: str, identity: UUID, db: DB, user: User = Depends(booki
         result.append({'stop_id':str(stop.id),'address':stop.data['address'],'completed_at':visit.completed_at,
             'recipient_name':visit.movements.get('recipient_name',''),'unattended':visit.movements.get('unattended',False),
             'completed_by_dispatcher':visit.movements.get('completed_by') == 'DISPATCHER',
+            **dict(zip(('labels_scanned','labels'),scan_count(order,stop,visit.movements))),
             'evidence':[{'id':str(e.id),'kind':e.kind,'captured_at':e.captured_at} for e in evidence]})
     return result
 
