@@ -334,7 +334,7 @@ def test_reports_and_progress_replies_take_at_most_four_photos():
 def test_company_reason_policy_drives_the_driver_list_report_rules_and_labels(setup):
     w=setup;order=new_order(w,scheduled_at=now().isoformat());route=assign(w,order)
     saved=check(w['client'].get(BASE+'/settings'))
-    assert len(saved['data']['stop_reasons'])==14  # No saved list: Dispatra's built-ins.
+    assert len(saved['data']['stop_reasons'])==13  # No saved list: Dispatra's built-ins (platform reasons excluded).
     # A saved list is complete: Traffic delay and the rest are deleted; the order is fixed (built-ins, custom by name, Another issue last).
     policy=[dict(code='OTHER',label='Another issue',responsibility='UNDECIDED',charge='AUTO'),
         dict(code='CUSTOM_DOCK_BUSY',base='WAITING_FOR_STAFF',label='Dock busy',stops='PICKUP',responsibility='SHIPPER',charge='AUTO'),

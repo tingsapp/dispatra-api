@@ -18,6 +18,7 @@ def report(db, actor, identity, data, key, *, monitor_incident_id=None):
             if not route or route.driver_id != actor.driver_id: raise HTTPException(404, 'Order not found.')
         elif actor.role == 'SHIPPER' and order.shipper_id != actor.shipper_id: raise HTTPException(404, 'Order not found.')
         if order.status in {'COMPLETED','CANCELLED'}: raise HTTPException(409, 'Order is closed.')
+        stop = None
         if data.stop_id:
             stop = record(db, OrderStop, actor, data.stop_id)
             if stop.order_id != identity: raise HTTPException(404, 'Stop not found.')
@@ -30,7 +31,7 @@ def report(db, actor, identity, data, key, *, monitor_incident_id=None):
         policy = stop_reasons.company_policy(db, actor)
         if data.reasons:
             if problem := policy.check(data.reasons, data.description, data.photo_ids): raise HTTPException(422, problem)
-            fields.update(kind=policy.issue_kind(data.reasons), description=policy.describe(data.reasons, data.description))
+            fields.update(kind=policy.issue_kind(data.reasons, stop and stop.kind), description=policy.describe(data.reasons, data.description))
         row = Issue(organization_id=actor.organization_id, order_id=identity, **fields, reasons=list(data.reasons),
             photo_ids=[str(p) for p in data.photo_ids], holds_completion=not data.reasons or policy.serious(data.reasons))
         db.add(row); db.flush(); audit(db, actor, 'issue.reported', row.id, actor.organization_id)

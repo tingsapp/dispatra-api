@@ -36,7 +36,7 @@ def validate_logo(value: str) -> str:
     raise ValueError('Use a PNG/JPEG logo up to 200 KB or an HTTP(S) image URL')
 
 
-from .stop_reasons import Reason, ReasonCode, Responsibility, Charge, Stops, BY_VALUE, CUSTOM_PREFIX, PLATFORM, current_labels
+from .stop_reasons import Reason, ReasonCode, Responsibility, Charge, Stops, BY_VALUE, CUSTOM_PREFIX, PLATFORM, VERSION as REASONS_VERSION, current_labels, with_added
 
 class Address(Input):
     text: Annotated[str, Field(min_length=5, max_length=500)]
@@ -144,6 +144,8 @@ class SettingsData(Input):
     extra_time_amount: Money = Decimal('50')
     # The company's complete driver reason list (see stop_reasons); a reason left out is deleted. Order is fixed on read.
     stop_reasons: list[ReasonPolicy] = Field(default_factory=default_reason_policies, min_length=1, max_length=60)
+    # Which built-ins the saved list has already seen (stop_reasons.ADDED); an older list gets the newer built-ins on read.
+    stop_reasons_version: int = Field(default=REASONS_VERSION, ge=1, le=REASONS_VERSION)
     # Planned time at each stop by load size; bookings that omit a stop's service minutes use it (routing, Hourly prices, Order Watch).
     stop_minutes_small_parcel: int = Field(default=10, ge=0, le=480)
     stop_minutes_ltl: int = Field(default=20, ge=0, le=480)
@@ -183,7 +185,7 @@ class SettingsData(Input):
                 for row in data['stop_reasons'] if isinstance(row, dict) and row.get('active') is not False]
             data['stop_reasons'] = keep or None
             if data['stop_reasons'] is None: data.pop('stop_reasons')
-        return data
+        return with_added(data)
 
     @model_validator(mode='after')
     def reason_list(self):

@@ -1,3 +1,6 @@
+2026-12-18: Built-in stop reasons Location closed and Failed attempt: no one on site (serious, shipper's, AUTO charge; FAILED_PICKUP at pickups, FAILED_DELIVERY at drop-offs). Saved lists get them on read via `stop_reasons_version`/`with_added`. openapi.json regenerated.
+Checks: `pytest --noconftest` reason policy, extra time, stop time and 4 related unit files 62/62. test_order_watch default count updated to 13 (not run: no test DB). Not released.
+
 Published 2026-12-18T05:07Z as labels_20261218: API ec449ef (optional label scans on stop completion, counted on delivery proof) and web c1ea64d (Print menu in order details: shipping labels and bill of lading), over API 9cbcdd6 / web 63524d2. No migration (0085). Driver unchanged on phones (scanning 0c4507d needs a native build).
 Checks: live API files matched 9cbcdd6 before release; server unit gate live 238 / candidate 241 passed; deploy checks passed; services active, ready, no API errors; live serves the new bundle. Backup /var/backups/dispatra/labels-20261218T050655Z; stage ../work/labels-release-20261218.
 

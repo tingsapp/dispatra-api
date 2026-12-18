@@ -45122,6 +45122,8 @@
                   "HANDLING_IN_PROGRESS",
                   "ACCESS_BLOCKED",
                   "RECIPIENT_UNAVAILABLE",
+                  "LOCATION_CLOSED",
+                  "FAILED_ATTEMPT",
                   "WRONG_ADDRESS",
                   "MISSING_ITEMS",
                   "DAMAGED_ITEM",
@@ -45873,6 +45875,13 @@
             "minItems": 1,
             "title": "Stop Reasons"
           },
+          "stop_reasons_version": {
+            "type": "integer",
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Stop Reasons Version",
+            "default": 2
+          },
           "stop_minutes_small_parcel": {
             "type": "integer",
             "maximum": 480.0,
@@ -46130,6 +46139,13 @@
             "maxItems": 60,
             "minItems": 1,
             "title": "Stop Reasons"
+          },
+          "stop_reasons_version": {
+            "type": "integer",
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Stop Reasons Version",
+            "default": 2
           },
           "stop_minutes_small_parcel": {
             "type": "integer",

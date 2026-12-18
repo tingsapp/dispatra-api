@@ -28,6 +28,8 @@ def advice_for_reason(reason):
         'ACCESS_BLOCKED': ['Coordinate gate, building or loading-area access with the contact.', 'Review a revised visit window if access cannot be arranged.'],
         'HANDLING_IN_PROGRESS': ['Compare the reported finish estimate with later commitments.', 'Ask whether additional handling assistance is needed.'],
         'RECIPIENT_UNAVAILABLE': ['Contact the recipient or an authorized receiving contact.', 'Agree another delivery attempt or return plan through dispatch.'],
+        'LOCATION_CLOSED': ['Confirm the site\'s opening hours with the customer.', 'Book another attempt within those hours, or a return, through dispatch.'],
+        'FAILED_ATTEMPT': ['Call the site contact to confirm someone will be there.', 'Book another attempt or a return through dispatch.'],
         'NEED_HELPER': ['Evaluate suitable helpers or handling equipment through dispatch.', 'Review the remaining service window before continuing.'],
         'DAMAGED_ITEM': ['Record the item condition and relevant evidence.', 'Escalate the damage report to dispatch for a documented handling decision.'],
         'VEHICLE_PROBLEM': suggestions('REPORTED','VEHICLE'),

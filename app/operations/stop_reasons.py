@@ -22,6 +22,10 @@ REASONS = [
     ('HANDLING_IN_PROGRESS', 'Extended loading or unloading', 'SHIPPER', 'OTHER', False, True),
     ('ACCESS_BLOCKED', 'Site access or parking issue', 'SHIPPER', 'OTHER', False, True),
     ('RECIPIENT_UNAVAILABLE', 'Recipient unavailable', 'SHIPPER', 'FAILED_DELIVERY', True, True),
+    # The site is shut on arrival (locked, closed sign, outside its hours): the stop can't be done now.
+    ('LOCATION_CLOSED', 'Location closed', 'SHIPPER', 'FAILED_DELIVERY', True, True),
+    # The site is open or reachable, but after waiting and calling no one is there to hand over or receive.
+    ('FAILED_ATTEMPT', 'Failed attempt: no one on site', 'SHIPPER', 'FAILED_DELIVERY', True, True),
     ('WRONG_ADDRESS', 'Incorrect address', 'SHIPPER', 'WRONG_ADDRESS', True, True),
     ('MISSING_ITEMS', 'Missing items', 'SHIPPER', 'SHORT_LOAD', True, True),
     ('DAMAGED_ITEM', 'Damaged items', 'UNDECIDED', 'OTHER', True, True),
@@ -33,7 +37,8 @@ REASONS = [
     ('OTHER', 'Other issue', 'UNDECIDED', 'OTHER', True, True),
     ('NO_PROBLEM', 'On schedule', 'UNDECIDED', 'OTHER', False, False),
 ]
-Reason = Literal['ITEMS_NOT_READY', 'WAITING_FOR_STAFF', 'HANDLING_IN_PROGRESS', 'ACCESS_BLOCKED', 'RECIPIENT_UNAVAILABLE', 'WRONG_ADDRESS',
+Reason = Literal['ITEMS_NOT_READY', 'WAITING_FOR_STAFF', 'HANDLING_IN_PROGRESS', 'ACCESS_BLOCKED', 'RECIPIENT_UNAVAILABLE', 'LOCATION_CLOSED',
+    'FAILED_ATTEMPT', 'WRONG_ADDRESS',
     'MISSING_ITEMS', 'DAMAGED_ITEM', 'VEHICLE_PROBLEM', 'WRONG_EQUIPMENT', 'NEED_HELPER', 'TRAFFIC', 'UNSAFE', 'OTHER', 'NO_PROBLEM']
 BY_VALUE = {row[0]: row for row in REASONS}
 # Default names before 2026-12-09. A saved built-in still using one reads as today's name, unless another reason has taken it.
@@ -57,6 +62,10 @@ LEGACY_KIND = {'VEHICLE': 'VEHICLE_PROBLEM', 'FAILED_PICKUP': 'ITEMS_NOT_READY',
     'WRONG_ADDRESS': 'WRONG_ADDRESS', 'SHORT_LOAD': 'MISSING_ITEMS', 'UNSAFE': 'UNSAFE', 'OTHER': 'OTHER'}
 # Platform reasons and their fixed Extra time rule; None leaves the stop's charge to its other reasons.
 PLATFORM = {'TRAFFIC': None, 'UNSAFE': 'REVIEW', 'OTHER': 'REVIEW'}
+# Built-ins added after companies began saving their lists, by reason-list version: a list saved at an earlier version
+# gets them on read (2026-12-18: Location closed and Failed attempt). Leaving one out of a later save deletes it.
+ADDED = {2: ('LOCATION_CLOSED', 'FAILED_ATTEMPT')}
+VERSION = max(ADDED)
 KIND_PRIORITY = ['UNSAFE', 'VEHICLE', 'WRONG_ADDRESS', 'SHORT_LOAD', 'FAILED_PICKUP', 'FAILED_DELIVERY', 'OTHER']
 
 
@@ -86,6 +95,20 @@ def default_row(value):
     _, label, side, _, _, _ = BY_VALUE[value]
     if value in PLATFORM: return Row(value, value, label, side, PLATFORM[value] or 'AUTO', neutral=PLATFORM[value] is None)
     return Row(value, value, label, side, 'NEVER' if side == 'CARRIER' else 'AUTO')
+
+
+def with_added(data):
+    """Company settings data whose saved reason list predates a built-in, with that built-in added (skipped when a reason
+    already has its name or the list is full) and the list's version brought up to date."""
+    rows, seen = data.get('stop_reasons'), data.get('stop_reasons_version') or 1
+    if not isinstance(rows, list) or not rows or not isinstance(seen, int) or seen >= VERSION: return data
+    codes = {row.get('code') for row in rows if isinstance(row, dict)}
+    names = {str(row.get('label', '')).strip().casefold() for row in rows if isinstance(row, dict)}
+    added = [default_row(code) for version, group in sorted(ADDED.items()) if version > seen for code in group
+        if code not in codes and BY_VALUE[code][1].casefold() not in names]
+    if len(rows) + len(added) > 60: added = []
+    extra = [{'code': r.code, 'label': r.label, 'stops': r.stops, 'responsibility': r.responsibility, 'charge': r.charge} for r in added]
+    return {**data, 'stop_reasons': rows + extra, 'stop_reasons_version': VERSION}
 
 
 def place(row):
@@ -137,10 +160,11 @@ class Policy:
     def company_rows(self): return [r for r in self.rows.values() if r.code not in PLATFORM]
     def serious(self, reasons): return any(BY_VALUE[self.base(r)][4] for r in reasons)
 
-    def issue_kind(self, reasons):
-        """The most operationally serious Issue kind among the reasons' bases."""
+    def issue_kind(self, reasons, stop_kind=None):
+        """The most operationally serious Issue kind among the reasons' bases; a failed stop at a pickup is a failed pickup."""
         kinds = {BY_VALUE[self.base(r)][3] for r in reasons}
-        return next(kind for kind in KIND_PRIORITY if kind in kinds)
+        kind = next(kind for kind in KIND_PRIORITY if kind in kinds)
+        return 'FAILED_PICKUP' if kind == 'FAILED_DELIVERY' and stop_kind == 'PICKUP' else kind
 
     def primary(self, reasons):
         """One reason for older single-reason views: the one behind the Issue kind, else the first."""
@@ -183,7 +207,7 @@ def policy_for(db, organization_id):
     from sqlalchemy import select
     from .models import Settings
     data = db.scalar(select(Settings.data).where(Settings.organization_id == organization_id))
-    return Policy((data or {}).get('stop_reasons') or ())
+    return Policy(with_added(data or {}).get('stop_reasons') or ())
 
 
 # The default policy for callers without a company (older imports and tests).

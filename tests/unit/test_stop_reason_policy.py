@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 from app.operations.pricing import extra_time_status
 from app.operations.schemas import SettingsData, SettingsUpdate
-from app.operations.stop_reasons import DEFAULT, PLATFORM, REASONS, Policy
+from app.operations.stop_reasons import DEFAULT, PLATFORM, REASONS, Policy, with_added
 
 CUSTOM = {'code': 'CUSTOM_DOCK_BUSY', 'base': 'WAITING_FOR_STAFF', 'label': 'Dock busy', 'stops': 'PICKUP', 'responsibility': 'SHIPPER', 'charge': 'AUTO'}
 row = lambda code, label, side='UNDECIDED', charge='AUTO', **extra: {'code': code, 'label': label, 'responsibility': side, 'charge': charge, **extra}
@@ -54,13 +54,14 @@ def test_settings_validate_sort_and_read_the_first_page_saves():
         with pytest.raises(ValidationError): SettingsData(stop_reasons=bad)
     # Saving may not reuse a platform reason's name; reading such a list still works.
     with pytest.raises(ValidationError): SettingsUpdate(version=1, data={'stop_reasons': [{**CUSTOM, 'label': 'Safety concern'}]})
-    assert SettingsData(stop_reasons=[{**CUSTOM, 'label': 'Safety concern'}]).stop_reasons[0].label == 'Safety concern'
-    assert [r.code for r in SettingsData(stop_reasons=[CUSTOM, row('OTHER', 'Another issue'), row('ITEMS_NOT_READY', 'Late goods')]).stop_reasons] == ['ITEMS_NOT_READY', 'CUSTOM_DOCK_BUSY']
+    assert SettingsData(stop_reasons=[{**CUSTOM, 'label': 'Safety concern'}], stop_reasons_version=2).stop_reasons[0].label == 'Safety concern'
+    assert [r.code for r in SettingsData(stop_reasons=[CUSTOM, row('OTHER', 'Another issue'), row('ITEMS_NOT_READY', 'Late goods')], stop_reasons_version=2).stop_reasons] == ['ITEMS_NOT_READY', 'CUSTOM_DOCK_BUSY']
     # The first page saved active, notes and photo flags and a review amount: off reasons were deletions.
     saved = SettingsData.model_validate({'extra_time_review_above': '100', 'stop_reasons': [row('WAITING_FOR_STAFF', 'Staff', active=False, notes_required=False, photo_required=True),
         row('ITEMS_NOT_READY', 'Goods not ready', active=True, notes_required=True, photo_required=False), row('OTHER', 'Another issue', active=True)]})
-    assert [r.code for r in saved.stop_reasons] == ['ITEMS_NOT_READY']
-    assert len(SettingsData.model_validate({'stop_reasons': [row('WAITING_FOR_STAFF', 'Staff', active=False)]}).stop_reasons) == 11
+    # Those saves predate Location closed and Failed attempt, so they get them.
+    assert [r.code for r in saved.stop_reasons] == ['ITEMS_NOT_READY', 'LOCATION_CLOSED', 'FAILED_ATTEMPT']
+    assert len(SettingsData.model_validate({'stop_reasons': [row('WAITING_FOR_STAFF', 'Staff', active=False)]}).stop_reasons) == 13
 
 
 def test_former_default_names_read_as_todays_names_and_own_names_stay():
@@ -69,5 +70,33 @@ def test_former_default_names_read_as_todays_names_and_own_names_stay():
     policy = Policy(saved)
     assert [policy.label(code) for code in ('ITEMS_NOT_READY', 'VEHICLE_PROBLEM', 'WAITING_FOR_STAFF')] == ['Shipment not ready', 'Truck trouble', 'Waiting for staff']
     # A custom reason already holds the new name, so the built-in keeps its old one; settings read the same way.
-    assert [r.label for r in SettingsData(stop_reasons=saved).stop_reasons] == ['Shipment not ready', 'Waiting for staff', 'Truck trouble', 'Waiting for site staff']
+    assert [r.label for r in SettingsData(stop_reasons=saved, stop_reasons_version=2).stop_reasons] == ['Shipment not ready', 'Waiting for staff', 'Truck trouble', 'Waiting for site staff']
     assert DEFAULT.label('NO_PROBLEM') == 'On schedule' and DEFAULT.label('OTHER') == 'Other issue'
+
+
+def test_location_closed_and_failed_attempt_are_failed_stops_the_shipper_pays_for():
+    assert [DEFAULT.label(code) for code in ('LOCATION_CLOSED', 'FAILED_ATTEMPT')] == ['Location closed', 'Failed attempt: no one on site']
+    for code in ('LOCATION_CLOSED', 'FAILED_ATTEMPT'):
+        assert DEFAULT.serious([code]) is True and extra_time_status(DEFAULT, [code]) == ('SHIPPER', 'CHARGED')
+        # The stop kind decides which failure it files as.
+        assert DEFAULT.issue_kind([code]) == 'FAILED_DELIVERY' and DEFAULT.issue_kind([code], 'DROPOFF') == 'FAILED_DELIVERY'
+        assert DEFAULT.issue_kind([code], 'PICKUP') == 'FAILED_PICKUP'
+    # A more serious reason still wins at a pickup.
+    assert DEFAULT.issue_kind(['LOCATION_CLOSED', 'UNSAFE'], 'PICKUP') == 'UNSAFE'
+
+
+def test_lists_saved_before_the_new_built_ins_get_them_once():
+    old = [row('ITEMS_NOT_READY', 'Shipment not ready', 'SHIPPER'), {**CUSTOM, 'label': 'Location closed'}]
+    # Added on read, except where a reason already has the name; the list is then current.
+    upgraded = SettingsData.model_validate({'stop_reasons': old})
+    assert [r.code for r in upgraded.stop_reasons] == ['ITEMS_NOT_READY', 'FAILED_ATTEMPT', 'CUSTOM_DOCK_BUSY'] and upgraded.stop_reasons_version == 2
+    assert next(r for r in upgraded.stop_reasons if r.code == 'FAILED_ATTEMPT').responsibility == 'SHIPPER'
+    # Driver lists read the same way.
+    assert 'FAILED_ATTEMPT' in Policy(with_added({'stop_reasons': old})['stop_reasons']).rows
+    # A current list that leaves them out has deleted them.
+    current = SettingsData.model_validate(upgraded.model_dump(mode='json') | {'stop_reasons': old})
+    assert [r.code for r in current.stop_reasons] == ['ITEMS_NOT_READY', 'CUSTOM_DOCK_BUSY']
+    assert with_added({'stop_reasons_version': 2, 'stop_reasons': old})['stop_reasons'] == old
+    # A full list is left as it is rather than made invalid.
+    full = [{**CUSTOM, 'code': f'CUSTOM_R{i}', 'label': f'Reason {i}'} for i in range(59)]
+    assert len(SettingsData.model_validate({'stop_reasons': full}).stop_reasons) == 59
