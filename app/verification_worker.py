@@ -13,6 +13,16 @@ from app.operations import outbox, smtp_transport
 
 EVENT = 'verification.requested'
 
+def deliver(message):
+    """Send one message; returns (status, failure code). Failures are logged by code only, never content."""
+    status, failure = 'SENT', None
+    try: smtp_transport.send(message)
+    except smtp_transport.TemporaryFailure as exc: status, failure = 'PENDING', exc.code
+    except smtp_transport.PermanentFailure as exc: status, failure = 'FAILED', exc.code
+    except smtp_transport.UnknownAcceptance as exc: status, failure = 'UNKNOWN', exc.code
+    if failure: print(f'Verification delivery {status}: {failure}', flush=True)
+    return status, failure
+
 def process(org_id, event_id, worker):
     with Session(engine) as db, db.begin():
         context(db, org_id)
@@ -35,11 +45,7 @@ def process(org_id, event_id, worker):
         message = SimpleNamespace(recipient=row.email, subject=subject,
             message_id=f'<verification-{row.id}@dispatra.com>',
             body_text=body_text, body_html=body_html)
-    status, failure = 'SENT', None
-    try: smtp_transport.send(message)
-    except smtp_transport.TemporaryFailure as exc: status, failure = 'PENDING', exc.code
-    except smtp_transport.PermanentFailure as exc: status, failure = 'FAILED', exc.code
-    except smtp_transport.UnknownAcceptance as exc: status, failure = 'UNKNOWN', exc.code
+    status, failure = deliver(message)
     with Session(engine) as db, db.begin():
         context(db, org_id)
         event = outbox._owned(db, org_id, event_id, worker)
