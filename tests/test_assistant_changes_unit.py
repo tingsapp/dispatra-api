@@ -581,6 +581,50 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual((change.operation, change.subject, change.target_id), ('ORDER.UNASSIGN_ROUTE', 'Alex Chen’s 2 assigned orders', route.id))
         self.assertEqual([line.field for line in change.lines], ['Order ORD-1', 'Order ORD-2'])
 
+    def test_unassign_all_orders_releases_every_unlocked_planned_route(self):
+        alex, sam = driver_row(), driver_row(); alex.name, sam.name = 'Alex Chen', 'Sam Lee'
+        open_route = SimpleNamespace(id=uuid4(), status='PLANNED', locked=False, version=3, generation=2, driver_id=alex.id)
+        locked = SimpleNamespace(id=uuid4(), status='PLANNED', locked=True, version=1, generation=1, driver_id=sam.id)
+        orders = [SimpleNamespace(id=uuid4(), number='DTO-1', status='ASSIGNED', version=1, route_id=open_route.id, booking={'shipper': {'name': 'Acme'}}),
+            SimpleNamespace(id=uuid4(), number='DTO-2', status='ASSIGNED', version=1, route_id=open_route.id, booking={'shipper': {'name': 'Acme'}}),
+            SimpleNamespace(id=uuid4(), number='DTO-3', status='ASSIGNED', version=1, route_id=locked.id, booking={'shipper': {'name': 'Acme'}})]
+        db = Mock(); db.scalars.return_value.all.side_effect = [[open_route, locked], orders, [alex]]
+        with patch.object(records, 'find') as find:
+            result = changes.prepare(db, ACTOR, plan('ORDER', 'UNASSIGN', 'all orders in the system'))
+        find.assert_not_called()
+        change = result['change']
+        self.assertEqual((change.operation, change.target_id, change.subject), ('ORDER.UNASSIGN_MANY', None, '2 assigned orders'))
+        self.assertEqual(change.body, {'routes': [{'id': str(open_route.id), 'version': 3, 'generation': 2}], 'orders': []})
+        self.assertEqual([line.field for line in change.lines], ['Order DTO-1', 'Order DTO-2', 'Kept'])
+
+    def test_unassign_all_with_nothing_assigned_says_so(self):
+        db = Mock(); db.scalars.return_value.all.return_value = []
+        result = changes.prepare(db, ACTOR, plan('ORDER', 'UNASSIGN', 'all'))
+        self.assertIsNone(result['change'])
+        self.assertIn('no assigned orders', result['message'])
+
+    def test_unassign_them_uses_orders_named_in_chat(self):
+        route = SimpleNamespace(id=uuid4(), status='PLANNED', locked=False, version=2, generation=1, driver_id=uuid4())
+        named = SimpleNamespace(id=uuid4(), number='DTO-8268', status='ASSIGNED', version=5, route_id=route.id, booking={'shipper': {'name': 'Acme'}})
+        other = uuid4()
+        db = Mock(); db.scalars.return_value.all.side_effect = [[route], [SimpleNamespace(id=named.id, route_id=route.id), SimpleNamespace(id=other, route_id=route.id)], []]
+        with patch.object(changes, '_history_orders', return_value=[named]):
+            result = changes.prepare(db, ACTOR, plan('ORDER', 'UNASSIGN', 'them'), history=[{'role': 'assistant', 'content': 'DTO-8268'}])
+        change = result['change']
+        # The route keeps its other order, so only the named order leaves it, at its own version.
+        self.assertEqual(change.body, {'routes': [], 'orders': [{'id': str(named.id), 'version': 5}]})
+
+    def test_confirmed_unassign_batch_runs_the_shared_dispatch_commands(self):
+        route_id, order_id = uuid4(), uuid4()
+        body = records.OPERATIONS['ORDER']['UNASSIGN_MANY'].body.model_validate(
+            {'routes': [{'id': str(route_id), 'version': 3, 'generation': 2}], 'orders': [{'id': str(order_id), 'version': 5}]})
+        db = Mock(); db.scalars.return_value.all.return_value = [uuid4(), uuid4()]
+        with patch.object(changes.dispatch, 'release') as release, patch.object(changes.dispatch, 'unassign_order') as unassign:
+            result = changes.run_order_batch_unassign(db, ACTOR, body, 'k')
+        self.assertEqual(result, {'updated': 3})
+        self.assertEqual((release.call_args.args[2], release.call_args.args[3].generation), (route_id, 2))
+        self.assertEqual((unassign.call_args.args[2], unassign.call_args.args[3].version), (order_id, 5))
+
     def test_completed_or_cancelled_orders_refuse_edit_before_drafting(self):
         order = SimpleNamespace(id=uuid4(), number='ORD-99', status='COMPLETED', version=2, route_id=None, booking={'shipper': {'name': 'Acme'}})
         with patch.object(records, 'find', return_value=[order]), patch.object(provider, 'generate') as generate:

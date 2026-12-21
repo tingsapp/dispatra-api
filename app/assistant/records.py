@@ -22,7 +22,7 @@ from app.integrations.schemas import TmsInput
 from app.operations.schemas import QuoteSend
 from app.order_watch import commands as watch_commands
 from app.order_watch.schemas import Acknowledge
-from .schemas import NoFields, AlertClear, RequestBatch, ConnectorChange, OrderBatchUpdate, OrderBatchClose, AssistantSendMessage
+from .schemas import NoFields, AlertClear, RequestBatch, ConnectorChange, OrderBatchUpdate, OrderBatchClose, OrderBatchUnassign, AssistantSendMessage
 from .search import pattern
 
 CHOICES = 5
@@ -90,7 +90,10 @@ OPERATIONS = {
             title='Review extra time', past='updated'),
         'UNASSIGN': Operation('Unassign', Version, dispatch.unassign_order),
         # A driver's whole planned Route ("unassign Alex's orders"); the target is the Route.
-        'UNASSIGN_ROUTE': Operation('Unassign', RouteCommand, dispatch.release)},
+        'UNASSIGN_ROUTE': Operation('Unassign', RouteCommand, dispatch.release),
+        # Every assigned order ('unassign all orders') or the ones last named in chat ('unassign them').
+        'UNASSIGN_MANY': Operation('Unassign', OrderBatchUnassign, later('app.assistant.changes', 'run_order_batch_unassign', 'db', 'actor', 'body', 'key'),
+            title='Unassign orders', whole=True, past='unassigned')},
     'SHIPPER': {**_directory(directory.save_shipper, archive.archive_shipper, ShipperData, ShipperUpdate),
         'RESET_PASSWORD': Operation('Reset password for', Version, later('app.assistant.workspace', 'reset_shipper', 'db', 'actor', 'target', 'body', 'key'),
             past='given a new password')},

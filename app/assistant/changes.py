@@ -11,11 +11,11 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from app.models import now
 from app.services import audit
-from app.operations import orders
+from app.operations import dispatch, orders
 from app.operations.common import command, record, settings
 from app.operations.models import Order, Route, Driver, Catalog, RateCard
 from app.order_watch.models import Incident
-from app.operations.schemas import Version
+from app.operations.schemas import RouteCommand, Version
 from . import cleanup, drafting, provider, records, workspace
 from .cards import reply, ask, proposal, reference
 from .search import company_zone
@@ -26,6 +26,9 @@ STATUS = {'NEW': 'Unassigned', 'ASSIGNED': 'Assigned', 'IN_PROGRESS': 'On the ro
 PLURAL_TARGETS = {'all', 'both', 'them', 'these', 'those', 'all of them', 'both of them', 'the two of them', 'two of them', 'all orders', 'both orders'}
 ORDER_BATCH_EDIT_LIMIT = 10
 ORDER_BATCH_CLOSE_LIMIT = 50
+UNASSIGN_BATCH_LIMIT = 50
+# 'all', 'all orders', 'all orders in the system', 'every order', 'everything': the whole company, not the orders last named in chat.
+UNASSIGN_EVERYTHING = re.compile(r'^(?:all|every|everything|everyone)\b(?!\s+of\s+them\b|\s+(?:these|those)\b)', re.I)
 ORDER_NUMBER_PATTERN = re.compile(r'\b[A-Z]{2,6}-[A-Z0-9-]{2,20}\b')
 ORDER_STATUS_TARGET = re.compile(r'\b(?:to|as|back\s+to)\s+(new|unassigned|assigned|in[\s_-]?progress|on\s+the\s+road|completed?|done|delivered|cancel(?:led|ed)?)\b', re.I)
 ORDER_BOOKING_WORDS = re.compile(r'\b(pickup|pick\s*up|drop[\s-]?off|delivery|address|time|date|today|tomorrow|window|item|weight|size|pallet|note|contact|phone|service|shipper|rate|price|quantity)\b', re.I)
@@ -114,7 +117,7 @@ def prepare(db, actor, plan, context=None, history=None):
         except drafting.Incomplete as error: return ask(error.problems, 'order')
     if plan.operation == 'UNASSIGN' and plan.entity in {'ORDER', 'DRIVER'}:
         name, op = records.operation('ORDER', 'UNASSIGN')
-        return unassign_request(db, actor, name, op, plan, context)
+        return unassign_request(db, actor, name, op, plan, context, history)
     found = records.operation(plan.entity, plan.operation)
     if not found: return reply(REFUSED)
     name, op = found
@@ -366,9 +369,13 @@ def unassign_driver_row(db, actor, driver):
         {'version': route.version, 'generation': route.generation}, lines, route.id, order_refs + refs)
 
 
-def unassign_request(db, actor, name, op, plan, context=None):
+def unassign_request(db, actor, name, op, plan, context=None, history=None):
     """Unassign by order number OR by driver name (e.g. 'unassign order from Alex'), or from Monitor selection."""
     term = plan.target.strip() or plan.driver.strip()
+    if UNASSIGN_EVERYTHING.match(term): return unassign_all(db, actor)
+    if term.lower() in PLURAL_TARGETS:
+        named = _history_orders(db, actor.organization_id, history)
+        if named: return unassign_many(db, actor, named)
     if plan.entity == 'DRIVER' and term:
         drivers = records.find(db, actor.organization_id, 'DRIVER', term)
         if not drivers: return reply(f'I couldn’t find a driver matching “{term}”.')
@@ -400,6 +407,84 @@ def unassign_request(db, actor, name, op, plan, context=None):
             Order.archived_at.is_(None)).limit(2)).all()
         if len(assigned) == 1: return unassign(db, actor, name, op, assigned[0])
     return reply('Which order or driver should I unassign? Tell me the order number or driver’s name.')
+
+
+def unassign_all(db, actor):
+    """Every assigned order in the company: each unlocked planned Route is released whole; locked or started ones are named and kept."""
+    routes = list(db.scalars(select(Route).where(Route.organization_id == actor.organization_id, Route.status.in_(['PLANNED', 'IN_PROGRESS']))
+        .order_by(Route.updated_at.desc(), Route.id)).all())
+    assigned = list(db.scalars(select(Order).where(Order.organization_id == actor.organization_id, Order.status == 'ASSIGNED',
+        Order.archived_at.is_(None), Order.route_id.in_([route.id for route in routes])).order_by(Order.number)).all()) if routes else []
+    by_route = {}
+    for order in assigned: by_route.setdefault(order.route_id, []).append(order)
+    open_routes = [route for route in routes if route.status == 'PLANNED' and not route.locked and route.id in by_route]
+    kept = sum(len(by_route.get(route.id, [])) for route in routes if route not in open_routes)
+    if not open_routes:
+        return reply('There are no assigned orders to unassign right now.' if not kept else
+            f'All {kept} assigned order{"" if kept == 1 else "s"} are on locked or started routes, so none can be unassigned now.')
+    if len(open_routes) > UNASSIGN_BATCH_LIMIT:
+        return reply(f'I can unassign up to {UNASSIGN_BATCH_LIMIT} drivers’ routes at a time. Name the drivers to start with.')
+    drivers = {row.id: row for row in db.scalars(select(Driver).where(Driver.organization_id == actor.organization_id,
+        Driver.id.in_([route.driver_id for route in open_routes]))).all()}
+    items, lines, refs = [], [], []
+    for route in open_routes:
+        items.append({'id': str(route.id), 'version': route.version, 'generation': route.generation})
+        driver = drivers.get(route.driver_id)
+        for order in by_route[route.id]:
+            lines.append({'field': f'Order {order.number}', 'before': driver.name if driver else 'Assigned', 'after': 'Unassigned'})
+            refs += reference('ORDER', order)
+    return _unassign_batch(items, [], lines, refs, kept)
+
+
+def unassign_many(db, actor, orders_named):
+    """Orders named earlier in the chat ('unassign them'): a Route whose assigned orders are all named is released whole, a Route with one
+    named order loses just that order. Two named orders sharing a Route with others would race on its version, so those go one at a time."""
+    rows = [order for order in orders_named if order.status == 'ASSIGNED' and order.route_id]
+    if not rows: return reply('None of those orders is assigned to a driver, so there is nothing to unassign.')
+    route_ids = list(dict.fromkeys(order.route_id for order in rows))
+    routes = {row.id: row for row in db.scalars(select(Route).where(Route.organization_id == actor.organization_id, Route.id.in_(route_ids))).all()}
+    on_route = {}
+    for order in db.scalars(select(Order).where(Order.organization_id == actor.organization_id, Order.route_id.in_(route_ids),
+            Order.status == 'ASSIGNED', Order.archived_at.is_(None))).all():
+        on_route.setdefault(order.route_id, set()).add(order.id)
+    drivers = {row.id: row for row in db.scalars(select(Driver).where(Driver.organization_id == actor.organization_id,
+        Driver.id.in_([route.driver_id for route in routes.values()]))).all()}
+    route_items, order_items, lines, refs, kept = [], [], [], [], 0
+    for route_id in route_ids:
+        route, named = routes.get(route_id), [order for order in rows if order.route_id == route_id]
+        if route is None or route.status != 'PLANNED' or route.locked:
+            kept += len(named); continue
+        if {order.id for order in named} >= on_route.get(route_id, set()):
+            route_items.append({'id': str(route.id), 'version': route.version, 'generation': route.generation})
+        elif len(named) == 1:
+            order_items.append({'id': str(named[0].id), 'version': named[0].version})
+        else:
+            return reply(f'{", ".join(order.number for order in named)} share a route with other orders. Unassign them one at a time.',
+                [ref for order in named for ref in reference('ORDER', order)])
+        driver = drivers.get(route.driver_id)
+        for order in named:
+            lines.append({'field': f'Order {order.number}', 'before': driver.name if driver else 'Assigned', 'after': 'Unassigned'})
+            refs += reference('ORDER', order)
+    if not lines: return reply('Those orders are on locked or started routes, so they can’t be unassigned now.')
+    return _unassign_batch(route_items, order_items, lines, refs, kept)
+
+
+def _unassign_batch(route_items, order_items, lines, refs, kept):
+    count = len(lines)
+    if count > 10: lines = lines[:10] + [{'field': 'More', 'before': None, 'after': f'{count - 10} more orders'}]
+    if kept: lines.append({'field': 'Kept', 'before': None, 'after': f'{kept} on locked or started routes'})
+    batch_name, batch_op = records.operation('ORDER', 'UNASSIGN_MANY')
+    return proposal(batch_name, batch_op, f'{count} assigned order{"" if count == 1 else "s"}',
+        {'routes': route_items, 'orders': order_items}, lines, references=refs[:8])
+
+
+def run_order_batch_unassign(db, actor, body, key):
+    count = len(body.orders)
+    for item in body.routes:
+        count += len(db.scalars(select(Order.id).where(Order.organization_id == actor.organization_id, Order.route_id == item.id)).all())
+        dispatch.release(db, actor, item.id, RouteCommand(version=item.version, generation=item.generation), f'{key}:{item.id}')
+    for item in body.orders: dispatch.unassign_order(db, actor, item.id, Version(version=item.version), f'{key}:{item.id}')
+    return {'updated': count}
 
 
 def unassign(db, actor, name, op, order):

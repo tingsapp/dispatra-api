@@ -60,6 +60,25 @@ class OrderBatchClose(BaseModel):
     items: list[IssueRef] = Field(min_length=1, max_length=50)
 
 
+class RouteRef(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: UUID
+    version: int = Field(ge=1)
+    generation: int = Field(ge=1)
+
+
+class OrderBatchUnassign(BaseModel):
+    """Unassign many Orders in one confirmed batch: whole Routes released, single Orders taken off shared Routes."""
+    model_config = ConfigDict(extra='forbid')
+    routes: list[RouteRef] = Field(default_factory=list, max_length=50)
+    orders: list[IssueRef] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode='after')
+    def not_empty(self):
+        if not self.routes and not self.orders: raise ValueError('Name at least one route or order.')
+        return self
+
+
 class AlertClear(BaseModel):
     """Clear Needs Attention: resolve reported issues and hide computed warnings, each re-checked on confirmation."""
     model_config = ConfigDict(extra='forbid')
