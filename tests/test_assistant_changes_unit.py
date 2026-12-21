@@ -607,12 +607,26 @@ class PrepareTests(unittest.TestCase):
         route = SimpleNamespace(id=uuid4(), status='PLANNED', locked=False, version=2, generation=1, driver_id=uuid4())
         named = SimpleNamespace(id=uuid4(), number='DTO-8268', status='ASSIGNED', version=5, route_id=route.id, booking={'shipper': {'name': 'Acme'}})
         other = uuid4()
-        db = Mock(); db.scalars.return_value.all.side_effect = [[route], [SimpleNamespace(id=named.id, route_id=route.id), SimpleNamespace(id=other, route_id=route.id)], []]
+        db = Mock(); db.scalars.return_value.all.side_effect = [[route], [], [SimpleNamespace(id=named.id, route_id=route.id), SimpleNamespace(id=other, route_id=route.id)]]
         with patch.object(changes, '_history_orders', return_value=[named]):
             result = changes.prepare(db, ACTOR, plan('ORDER', 'UNASSIGN', 'them'), history=[{'role': 'assistant', 'content': 'DTO-8268'}])
         change = result['change']
         # The route keeps its other order, so only the named order leaves it, at its own version.
         self.assertEqual(change.body, {'routes': [], 'orders': [{'id': str(named.id), 'version': 5}]})
+
+    def test_unassign_listed_orders_on_the_road_takes_off_those_not_picked_up(self):
+        naqib = driver_row(); naqib.name = 'Naqib'
+        route = SimpleNamespace(id=uuid4(), status='IN_PROGRESS', locked=True, version=9, generation=4, driver_id=naqib.id)
+        rows = {number: SimpleNamespace(id=uuid4(), number=number, status='IN_PROGRESS', version=3, route_id=route.id, booking={'shipper': {'name': 'Pacific'}})
+            for number in ('DTO-9095', 'DTO-8256', 'DTO-4050')}
+        db = Mock(); db.scalars.return_value.all.side_effect = [[route], [naqib], [rows['DTO-4050'].id]]
+        with patch.object(records, 'find', side_effect=lambda db, org, kind, term, archived=False: [rows[term]]):
+            result = changes.prepare(db, ACTOR, plan('ORDER', 'UNASSIGN', 'DTO-9095, DTO-8256, DTO-4050'))
+        change = result['change']
+        self.assertEqual(change.operation, 'ORDER.UNASSIGN_MANY')
+        # Orders leave an underway route one by one; the picked-up one stays with the driver.
+        self.assertEqual(change.body, {'routes': [], 'orders': [{'id': str(rows[n].id), 'version': 3} for n in ('DTO-9095', 'DTO-8256')]})
+        self.assertEqual(change.lines[-1].after, 'DTO-4050: the driver already picked it up')
 
     def test_confirmed_unassign_batch_runs_the_shared_dispatch_commands(self):
         route_id, order_id = uuid4(), uuid4()
@@ -707,10 +721,12 @@ class PrepareTests(unittest.TestCase):
 
     def test_order_status_change_via_update_redirects_without_drafting_schema_errors(self):
         in_progress = SimpleNamespace(id=uuid4(), number='DTO-7479', status='IN_PROGRESS', version=3, route_id=uuid4(), booking={'shipper': {'name': 'Pacific Office Supply'}})
-        with patch.object(records, 'find', return_value=[in_progress]), patch.object(provider, 'generate') as generate:
+        underway = SimpleNamespace(id=in_progress.route_id, status='IN_PROGRESS', locked=True, version=2, generation=1, driver_id=uuid4())
+        with patch.object(records, 'find', return_value=[in_progress]), patch.object(provider, 'generate') as generate, \
+             patch.object(changes, 'record', return_value=underway), patch.object(changes, '_picked_up', return_value={in_progress.id}):
             result = changes.prepare(None, ACTOR, plan('ORDER', 'UPDATE', 'DTO-7479', 'change the status of dto-7479 to new'))
         self.assertIsNone(result['change'])
-        self.assertIn('already on the road', result['message'])
+        self.assertIn('already picked up', result['message'])
         self.assertNotIn('schema', result['message'].lower())
         generate.assert_not_called()
 
