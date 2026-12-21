@@ -639,6 +639,17 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual((release.call_args.args[2], release.call_args.args[3].generation), (route_id, 2))
         self.assertEqual((unassign.call_args.args[2], unassign.call_args.args[3].version), (order_id, 5))
 
+    def test_edit_on_underway_route_with_driver_off_duty_explains_before_drafting(self):
+        naqib = driver_row(); naqib.name = 'Naqib'
+        route = SimpleNamespace(id=uuid4(), status='IN_PROGRESS', locked=True, version=9, generation=4, driver_id=naqib.id)
+        order = SimpleNamespace(id=uuid4(), number='DTO-7708', status='IN_PROGRESS', version=3, route_id=route.id, booking={'shipper': {'name': 'Pacific'}})
+        db = Mock(); db.scalar.side_effect = [route, None, naqib]
+        with patch.object(records, 'find', return_value=[order]), patch.object(provider, 'generate') as generate:
+            result = changes.prepare(db, ACTOR, plan('ORDER', 'UPDATE', 'DTO-7708', 'change the pickup and drop-off dates to Dec 21'))
+        self.assertIsNone(result['change'])
+        self.assertIn('Naqib is off duty', result['message'])
+        generate.assert_not_called()
+
     def test_completed_or_cancelled_orders_refuse_edit_before_drafting(self):
         order = SimpleNamespace(id=uuid4(), number='ORD-99', status='COMPLETED', version=2, route_id=None, booking={'shipper': {'name': 'Acme'}})
         with patch.object(records, 'find', return_value=[order]), patch.object(provider, 'generate') as generate:

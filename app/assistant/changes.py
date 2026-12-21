@@ -13,7 +13,7 @@ from app.models import now
 from app.services import audit
 from app.operations import dispatch, orders
 from app.operations.common import command, record, settings
-from app.operations.models import Order, OrderStop, Route, RouteStop, Driver, Catalog, RateCard
+from app.operations.models import Order, OrderStop, Route, RouteStop, Driver, DutySession, Catalog, RateCard
 from app.order_watch.models import Incident
 from app.operations.schemas import RouteCommand, Version
 from . import cleanup, drafting, provider, records, workspace
@@ -246,15 +246,30 @@ def _order_status_redirect(db, actor, row, request_text):
     return reply(f'Order {row.number} moves to on the road only when the driver starts the route in the driver app.', reference('ORDER', row))
 
 
+def _edit_blocker(db, actor, row):
+    """Why the workspace edit would refuse this Order's route, said before drafting: a locked planned Route can't change, and an edit on a
+    Route underway re-plans it live, which needs the driver On Duty (the command's own refusal reads as an assignment error)."""
+    if db is None or not row.route_id or row.status not in {'ASSIGNED', 'IN_PROGRESS'}: return None
+    route = db.scalar(select(Route).where(Route.organization_id == actor.organization_id, Route.id == row.route_id))
+    if route is None: return None
+    if route.status == 'PLANNED' and route.locked:
+        return f'Order {row.number}’s route is locked. Unlock or unassign it before editing.'
+    if route.status == 'IN_PROGRESS' and db.scalar(select(DutySession.id).where(DutySession.organization_id == actor.organization_id,
+            DutySession.driver_id == route.driver_id, DutySession.ended_at.is_(None)).limit(1)) is None:
+        driver = db.scalar(select(Driver).where(Driver.organization_id == actor.organization_id, Driver.id == route.driver_id))
+        who = driver.name if driver else 'The driver'
+        return (f'Order {row.number} is on {who}’s route, which is underway, so changing it re-plans that route live. {who} is off duty, '
+            f'so it can’t be re-planned now. Ask them to start their shift in the driver app first. If this order won’t be delivered as booked, '
+            f'close it as not delivered and duplicate it with the new dates.')
+    return None
+
+
 def update(db, actor, entity, name, op, plan, row, subject):
     if entity == 'ORDER':
         if redirected := _order_status_redirect(db, actor, row, plan.request): return redirected
         if row.status in {'COMPLETED', 'CANCELLED'}:
             return reply(f'Order {row.number} is {STATUS[row.status].lower()}, so it can’t be edited.', reference(entity, row))
-        if row.status == 'ASSIGNED' and row.route_id and db is not None:
-            route = db.scalar(select(Route).where(Route.organization_id == actor.organization_id, Route.id == row.route_id))
-            if route and route.status == 'PLANNED' and route.locked:
-                return reply(f'Order {row.number}’s route is locked. Unlock or unassign it before editing.', reference(entity, row))
+        if blocked := _edit_blocker(db, actor, row): return reply(blocked, reference(entity, row))
     before = records.editable(db, actor, entity, row)
     zone, facts = context(db, actor)
     # Stored instants are UTC; the AI reads and writes company-local wall time, so it must see that form to copy it.
@@ -672,10 +687,7 @@ def update_many(db, actor, op, plan, rows):
     for row in rows:
         if row.status in {'COMPLETED', 'CANCELLED'}:
             return reply(f'Order {row.number} is {STATUS[row.status].lower()}, so it can’t be edited.', reference('ORDER', row))
-        if row.status == 'ASSIGNED' and row.route_id and db is not None:
-            route = db.scalar(select(Route).where(Route.organization_id == actor.organization_id, Route.id == row.route_id))
-            if route and route.status == 'PLANNED' and route.locked:
-                return reply(f'Order {row.number}’s route is locked. Unlock or unassign it before editing.', reference('ORDER', row))
+        if blocked := _edit_blocker(db, actor, row): return reply(blocked, reference('ORDER', row))
         before = records.editable(db, actor, 'ORDER', row)
         shown = drafting.local(drafting.humanize(db, actor.organization_id, before), zone)
         body = _resolve_and_validate(db, actor, 'ORDER', op, plan, shown, facts, zone, before=before, row=row)
