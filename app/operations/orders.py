@@ -7,7 +7,7 @@ from sqlalchemy import select, delete
 from app.models import now
 from app.services import audit
 from .models import Catalog, Order, OrderStop, OrderItem, Issue, Driver, Route, RouteStop, Vehicle
-from .schemas import Booking, OrderView
+from .schemas import Booking, LoadPapers, OrderView
 from .common import record, command, version, changed, company_lock, operational_shipper, settings, located
 from .pricing import quote, prepare_booking
 from .calendar import outside_dispatch_hours
@@ -204,6 +204,8 @@ def update_order(db, actor, identity, data, key):
         if booking.scheduled_at != row.scheduled_at: check_open_hours(db, actor, booking)
         from .pricing import retain_price
         retain_price(db, row)
+        # Papers change only through mark_paper, so an edit never drops one that arrived meanwhile.
+        booking = booking.model_copy(update={'papers': LoadPapers.model_validate(row.facts.get('papers') or {})})
         row.facts, row.booking = booking.model_dump(mode='json'), booking_snapshot(db, actor, booking, row.booking)
         row.pricing = price_or_review(db, actor, booking)
         row.shipper_id, row.billing_shipper_id = booking.shipper_id, booking.billing_shipper_id or booking.shipper_id
@@ -231,6 +233,18 @@ def update_order(db, actor, identity, data, key):
         changed(db, actor, row, 'order.updated')
         return order_view(row, actor)
     return command(db, actor, key, 'order-edit:' + str(identity), data.model_dump(mode='json'), run)
+
+
+def mark_paper(db, actor, identity, data, key):
+    """Record that a load's rate con, BOL or POD arrived, or clear it. Allowed at every stage: the POD comes after delivery."""
+    def run():
+        row = visible_order(db, actor, identity, True); version(row, data.version)
+        if row.status == 'CANCELLED': raise HTTPException(409, 'Cancelled loads keep the papers they had.')
+        papers = {**(row.facts.get('papers') or {}), data.paper: now().isoformat() if data.received else None}
+        row.facts = {**row.facts, 'papers': LoadPapers.model_validate(papers).model_dump(mode='json')}
+        changed(db, actor, row, 'order.updated')
+        return order_view(row, actor)
+    return command(db, actor, key, 'order-paper:' + str(identity), data.model_dump(mode='json'), run)
 
 
 def cancel_order(db, actor, identity, data, key):

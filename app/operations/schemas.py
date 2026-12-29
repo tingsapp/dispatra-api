@@ -164,6 +164,11 @@ class SettingsData(Input):
     default_service_id: UUID | None = None
     # Email intake falls back to this active PACKAGE_TYPE when it cannot infer an item's type.
     default_package_type_id: UUID | None = None
+    # Freight desk: the dispatcher's fee as a % of each delivered load's agreed rate; None until the company sets it.
+    dispatch_fee_percent: Annotated[Decimal, Field(gt=0, le=50, max_digits=5, decimal_places=2)] | None = None
+    # Fee invoices cover the week ending on this day and are due this many days after they are sent.
+    invoice_week_ends: Literal['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'] = 'SUNDAY'
+    invoice_due_days: int = Field(default=7, ge=0, le=60)
 
     @model_validator(mode='before')
     @classmethod
@@ -374,13 +379,69 @@ class Discount(Input):
         return self
 
 
+class CarrierLane(Input):
+    origin: str = Field(min_length=1, max_length=80)
+    destination: str = Field(min_length=1, max_length=80)
+    min_rate_per_km: Money | None = None
+    note: str = Field(default='', max_length=200)
+
+
+class CarrierProfile(Input):
+    """Freight desk facts about a carrier. Rates are stored per km and shown in the company's distance unit."""
+    contact_name: str = Field(default='', max_length=160)
+    dot_number: str = Field(default='', max_length=30)
+    mc_number: str = Field(default='', max_length=30)
+    nsc_number: str = Field(default='', max_length=30, description='Canadian NSC or CVOR number.')
+    # The carrier's own dispatch fee; None charges the company's standard fee.
+    fee_percent: Annotated[Decimal, Field(gt=0, le=50, max_digits=5, decimal_places=2)] | None = None
+    factoring_company: str = Field(default='', max_length=160)
+    factoring_email: EmailStr | Literal[''] = ''
+    cost_per_km: Money | None = None
+    min_rate_per_km: Money | None = None
+    max_deadhead_km: int | None = Field(default=None, ge=0, le=5000)
+    lanes: list[CarrierLane] = Field(default_factory=list, max_length=30)
+
+
+CarrierDocumentKind = Literal['DISPATCH_AGREEMENT', 'OPERATING_AUTHORITY', 'INSURANCE', 'TAX_FORM', 'FACTORING_NOA', 'VOID_CHEQUE', 'OTHER']
+DOCUMENT_TYPES = {'application/pdf': b'%PDF-', 'image/png': b'\x89PNG\r\n\x1a\n', 'image/jpeg': b'\xff\xd8\xff'}
+
+
+class CarrierDocumentInput(Input):
+    kind: CarrierDocumentKind
+    file_name: str = Field(min_length=1, max_length=200)
+    media_type: Literal['application/pdf', 'image/png', 'image/jpeg']
+    content_base64: str = Field(min_length=8, max_length=7_000_000)
+    expires_on: date | None = None
+    @model_validator(mode='after')
+    def file(self):
+        try: content = base64.b64decode(self.content_base64, validate=True)
+        except ValueError: raise ValueError('The file could not be read. Upload it again.')
+        if len(content) > 5_000_000: raise ValueError('Files can be at most 5 MB.')
+        if not content.startswith(DOCUMENT_TYPES[self.media_type]): raise ValueError('Upload a PDF, JPG or PNG file.')
+        return self
+
+
+class CarrierDocumentView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    version: int
+    carrier_id: UUID
+    kind: CarrierDocumentKind
+    file_name: str
+    media_type: str
+    size: int
+    expires_on: date | None
+    created_at: datetime
+
+
 class ShipperData(Input):
     name: Name
     kind: Literal['BUSINESS', 'INDIVIDUAL']
     company_name: str = Field(default='', max_length=160)
     email: EmailStr
     phone: Annotated[str, Field(max_length=50)] = ''
-    warehouse: Address
+    # Freight carriers have no warehouse (each truck has its own parking address): omitted on edit keeps the saved one.
+    warehouse: Address | None = None
     # With `rate_card_ids` (in the dispatcher's order) this is the default card among them; alone it is a legacy single card.
     rate_card_id: UUID | None = None
     rate_card_ids: list[UUID] | None = Field(default=None, max_length=20, description='Attached Rate Cards, at most one per load size.')
@@ -388,6 +449,7 @@ class ShipperData(Input):
     discount: Discount = Field(default_factory=Discount)
     instructions: Text = ''
     email_updates: bool = True
+    freight: CarrierProfile | None = Field(default=None, description='Freight desk carrier profile; omit to keep the saved one.')
     @model_validator(mode='after')
     def business(self):
         if self.kind == 'BUSINESS' and not self.company_name: raise ValueError('Company name is required for Business')
@@ -414,6 +476,7 @@ class VehicleData(Input):
     unavailable_from: AwareDatetime | None = None
     unavailable_until: AwareDatetime | None = None
     type_id: UUID
+    carrier_id: UUID | None = Field(default=None, description='Freight: the carrier (Shipper account) that owns this truck; empty for a desk truck.')
     plate: Annotated[str, Field(min_length=1, max_length=30)]
     province: Annotated[str, Field(min_length=2, max_length=30)]
     payload_kg: Positive
@@ -460,6 +523,7 @@ class DriverData(Input):
     phone: Annotated[str, Field(min_length=3, max_length=50)]
     address: Address
     vehicle_id: UUID | None = None
+    carrier_id: UUID | None = Field(default=None, description='Freight: the carrier (Shipper account) that employs this driver; empty for a desk driver.')
     qualifications: list[Name] = Field(default_factory=list, max_length=30)
     crew_size: int = Field(default=1, ge=1, le=10)
     load_sizes: list[LoadSize] = Field(default_factory=lambda: ['FTL', 'LTL', 'SMALL_PARCEL'], min_length=1, max_length=3,
@@ -542,6 +606,29 @@ class Adjustment(Input):
     taxable: bool = True
 
 
+class LoadBroker(Input):
+    """The broker a freight load was booked with. Dispatra books in the carrier's name and is never a party to the load."""
+    name: str = Field(min_length=1, max_length=120)
+    contact: str = Field(default='', max_length=120)
+    phone: str = Field(default='', max_length=40)
+    email: EmailStr | Literal[''] = ''
+
+
+PaperKind = Literal['rate_con', 'bol', 'pod']
+
+
+class LoadPapers(Input):
+    """When each paper of a freight load arrived; None while it is still missing."""
+    rate_con: AwareDatetime | None = None
+    bol: AwareDatetime | None = None
+    pod: AwareDatetime | None = None
+
+
+class PaperUpdate(Version):
+    paper: PaperKind
+    received: StrictBool
+
+
 class Booking(Input):
     shipper_id: UUID | None = None
     billing_shipper_id: UUID | None = None
@@ -562,6 +649,18 @@ class Booking(Input):
     imported_total: Money | None = None
     imported_tax: Money | None = None
     external_reference: str = Field(default='', max_length=160)
+    # Freight loads: the broker, and the papers recorded through POST /orders/{id}/papers.
+    broker: LoadBroker | None = None
+    papers: LoadPapers = Field(default_factory=LoadPapers)
+    @model_validator(mode='after')
+    def freight(self):
+        """A freight load is priced at the rate agreed with the broker, against the broker's own load number."""
+        if self.broker is None: return self
+        if self.imported_total is None: raise ValueError('Enter the rate agreed with the broker')
+        if not self.external_reference: raise ValueError("Enter the broker's load number")
+        if self.imported_tax is None: self.imported_tax = Decimal('0')
+        return self
+
     @model_validator(mode='after')
     def links(self):
         stops = {s.id: s for s in self.stops}
@@ -841,7 +940,7 @@ class ShipperView(RecordView):
     company_name: str
     email: str
     phone: str
-    warehouse: Address
+    warehouse: Address | None = None
     rate_card_id: UUID | None
     rate_card_name: str | None = None
     rate_card_ids: list[UUID] = Field(default_factory=list)
@@ -852,14 +951,22 @@ class ShipperView(RecordView):
     discount: Discount
     instructions: str
     email_updates: bool = True
+    freight: CarrierProfile = Field(default_factory=CarrierProfile)
     archived_at: datetime | None = None
     initial_password: str | None = None
+
+    @field_validator('warehouse', mode='before')
+    @classmethod
+    def no_warehouse(cls, value):
+        """A carrier saved without an address stores `{}`."""
+        return value or None
 
 
 class VehicleView(RecordView):
     number: str
     archived_at: datetime | None = None
     type_id: UUID
+    carrier_id: UUID | None = None
     plate: str
     province: str
     active: bool
@@ -876,6 +983,7 @@ class DriverView(RecordView):
     service_city: str
     active: bool
     vehicle_id: UUID | None
+    carrier_id: UUID | None = None
     data: dict
     last_seen_at: datetime | None
     location_permission: str
@@ -1314,3 +1422,45 @@ class BookingPreferences(BaseModel):
     default_service_id: UUID | None = None
     # Prefills new packages (Small parcel, and LTL when the company has no Pallet type).
     default_package_type_id: UUID | None = None
+
+
+class FeeInvoiceLoad(BaseModel):
+    id: UUID
+    number: str
+    delivered_at: datetime
+    lane: str
+    broker: str
+    reference: str
+    rate: Decimal
+
+
+class FeeInvoiceView(BaseModel):
+    """DRAFT: a finished week not sent yet; OPEN: the week in progress; SENT/PAID: stored. Amounts are null while no fee is set."""
+    id: UUID | None = None
+    version: int | None = None
+    number: str | None = None
+    carrier_id: UUID
+    carrier_name: str
+    carrier_email: str = ''
+    week_start: date
+    week_end: date
+    status: Literal['OPEN', 'DRAFT', 'SENT', 'PAID']
+    overdue: bool = False
+    fee_percent: Decimal | None
+    gross: Decimal
+    fee: Decimal | None
+    tax: Decimal | None
+    total: Decimal | None
+    loads: list[FeeInvoiceLoad]
+    sent_at: datetime | None = None
+    due_on: date | None = None
+    paid_at: datetime | None = None
+
+
+class FeeInvoiceCreate(Input):
+    carrier_id: UUID
+    week_start: date
+
+
+class FeeInvoicePaid(Version):
+    paid: StrictBool

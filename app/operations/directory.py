@@ -13,7 +13,7 @@ from .schemas import SettingsView, CatalogView, RateView
 from .common import record, version, company_lock, command, changed, dump, settings, operational_shipper, located
 
 # Older clients omit these lists; keep the saved values instead of resetting them to defaults.
-PRESERVED_WHEN_OMITTED = ('work_hours', 'holidays', 'spread_work')
+PRESERVED_WHEN_OMITTED = ('work_hours', 'holidays', 'spread_work', 'dispatch_fee_percent', 'invoice_week_ends', 'invoice_due_days')
 
 
 def save_settings(db, actor, data, key):
@@ -180,8 +180,9 @@ def shipper_view(db, actor, row):
 def save_shipper(db, actor, data, key, identity=None):
     password = None
     # The warehouse is the shipper's default pickup, so it must be on the map.
-    if identity: data = data.model_copy(update={'data': data.data.model_copy(update={'warehouse': located(data.data.warehouse, 'warehouse address')})})
-    else: data = data.model_copy(update={'warehouse': located(data.warehouse, 'warehouse address')})
+    # A freight carrier may have none.
+    if identity and data.data.warehouse: data = data.model_copy(update={'data': data.data.model_copy(update={'warehouse': located(data.data.warehouse, 'warehouse address')})})
+    elif not identity and data.warehouse: data = data.model_copy(update={'warehouse': located(data.warehouse, 'warehouse address')})
     def run():
         nonlocal password
         company_lock(db, actor)
@@ -211,11 +212,16 @@ def save_shipper(db, actor, data, key, identity=None):
             if driver is None: raise HTTPException(422, 'Choose an active company driver or no assigned driver.')
         row.assigned_driver_id = selected
         customer.name, customer.email, customer.phone = payload.name, payload.email, payload.phone
-        customer.address = payload.warehouse.text
+        # No address: an edit keeps the saved one; a new carrier stores `{}` (NULL marks legacy account-only records).
+        if payload.warehouse: row.warehouse, customer.address = payload.warehouse.model_dump(mode='json'), payload.warehouse.text
+        elif not identity: row.warehouse, customer.address = {}, ''
         row.kind, row.company_name = payload.kind, payload.company_name
-        row.warehouse, row.discount = payload.warehouse.model_dump(mode='json'), payload.discount.model_dump(mode='json')
+        row.discount = payload.discount.model_dump(mode='json')
         attach_rates(db, actor, row, chosen_rates(db, actor, row, payload, identity))
         row.instructions, row.email_updates = payload.instructions, payload.email_updates
+        # Older clients omit the freight profile; the saved one stays.
+        if payload.freight is not None: row.freight = payload.freight.model_dump(mode='json')
+        elif not identity: row.freight = {}
         if user.login_id != payload.email:
             user.login_id = payload.email
             db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
@@ -273,6 +279,15 @@ def in_use(db, actor, field, identity):
         getattr(Route, field) == identity, Route.status.in_(['PLANNED', 'IN_PROGRESS']))) is not None
 
 
+def carrier_owner(db, actor, carrier_id):
+    """The owning carrier must be an operational Shipper of this company. A carrier session can only own its records."""
+    if actor.role == 'SHIPPER': return actor.shipper_id
+    if carrier_id is None: return None
+    shipper = db.scalar(select(Shipper).where(Shipper.organization_id == actor.organization_id, Shipper.id == carrier_id, Shipper.archived_at.is_(None)))
+    if not shipper: raise HTTPException(422, 'Choose an active carrier.')
+    return shipper.id
+
+
 def save_vehicle(db, actor, data, key, identity=None):
     def run():
         company_lock(db, actor)
@@ -281,6 +296,7 @@ def save_vehicle(db, actor, data, key, identity=None):
         if vehicle_type.kind != 'VEHICLE_TYPE' or not vehicle_type.active: raise HTTPException(422, 'Choose an active vehicle type.')
         if identity:
             row = record(db, Vehicle, actor, identity, True); version(row, data.version)
+            if actor.role == 'SHIPPER' and row.carrier_id != actor.shipper_id: raise HTTPException(404, 'Vehicle not found.')
             if row.archived_at: raise HTTPException(409, 'Archived Vehicle cannot be edited.')
             if in_use(db, actor, 'vehicle_id', identity): raise HTTPException(409, 'Vehicle has an active Route; finish or cancel it before editing.')
         else:
@@ -291,10 +307,13 @@ def save_vehicle(db, actor, data, key, identity=None):
         if db.scalar(duplicate) is not None: raise HTTPException(409, 'Unit number is already used (archived vehicles included).')
         company = db.get(Organization, actor.organization_id)
         row.number = vehicle_number(payload.unit_number, company.name, company.slug, row.number if identity else None)
+        # Look the carrier up before adding the row: the query would flush a new truck that has no data yet.
+        owner = carrier_owner(db, actor, payload.carrier_id)
         if not identity: db.add(row)
         type_changed = identity and row.type_id != payload.type_id
         row.type_id, row.plate, row.province = payload.type_id, payload.plate.upper(), payload.province.upper()
-        values = payload.model_dump(mode='json')
+        row.carrier_id = owner
+        values = payload.model_dump(mode='json', exclude={'carrier_id'})
         if identity and 'parking_address' not in payload.model_fields_set:
             values['parking_address'] = row.data.get('parking_address')
         elif payload.parking_address is None:
@@ -342,11 +361,14 @@ def save_driver(db, actor, data, key, identity=None):
         nonlocal password
         company_lock(db, actor)
         payload = data.data if identity else data
+        carrier = carrier_owner(db, actor, payload.carrier_id)
         if payload.vehicle_id:
             vehicle = record(db, Vehicle, actor, payload.vehicle_id, True)
             if not vehicle.active: raise HTTPException(422, 'Choose an active vehicle.')
+            if vehicle.carrier_id != carrier: raise HTTPException(422, "Choose one of this carrier's trucks.")
         if identity:
             row = record(db, Driver, actor, identity, True); version(row, data.version)
+            if actor.role == 'SHIPPER' and row.carrier_id != actor.shipper_id: raise HTTPException(404, 'Driver not found.')
             if row.archived_at: raise HTTPException(409, 'Archived Driver cannot be edited.')
             if in_use(db, actor, 'driver_id', identity): raise HTTPException(409, 'Driver has an active Route; finish or cancel it before editing.')
             user = db.scalar(select(User).where(User.driver_id == identity, User.organization_id == actor.organization_id).with_for_update())
@@ -364,8 +386,8 @@ def save_driver(db, actor, data, key, identity=None):
         row.name, row.email, row.phone = payload.name, payload.email, payload.phone
         row.address = payload.address.model_dump(mode='json')
         row.service_city = ' '.join(payload.address.city.casefold().split())
-        row.vehicle_id, row.active = payload.vehicle_id, payload.active
-        values = payload.model_dump(mode='json', exclude={'name', 'email', 'phone', 'address', 'vehicle_id', 'active'})
+        row.vehicle_id, row.active, row.carrier_id = payload.vehicle_id, payload.active, carrier
+        values = payload.model_dump(mode='json', exclude={'name', 'email', 'phone', 'address', 'vehicle_id', 'active', 'carrier_id'})
         # Older clients that omit load sizes keep the saved ones.
         if identity and 'load_sizes' not in payload.model_fields_set and 'load_sizes' in (row.data or {}): values['load_sizes'] = row.data['load_sizes']
         row.data = values
@@ -457,3 +479,25 @@ def update_shipper_profile(db, actor, data, key):
     if 'logo_url' not in data.model_fields_set:
         payload.pop('logo_url', None)
     return command(db,actor,key,'shipper-profile',payload,run)
+
+
+def carrier_fleet(db, actor, model):
+    """A carrier session lists only its own drivers or trucks. RLS hides drivers from Shipper sessions, so the read
+    widens to company scope with an explicit carrier filter, as order tracking does."""
+    from .orders import company_scope
+    with company_scope(db, actor):
+        rows = db.scalars(select(model).where(model.organization_id == actor.organization_id, model.carrier_id == actor.shipper_id,
+            model.archived_at.is_(None)).order_by(model.number)).all()
+        return [driver_view(db, actor, row) if model is Driver else jsonable_encoder(dump(row)) for row in rows]
+
+
+def carrier_save(db, actor, model, data, key, identity=None):
+    """A carrier adds or edits its own driver or truck through the same validated command as the desk."""
+    from .orders import company_scope
+    with company_scope(db, actor):
+        return (save_driver if model is Driver else save_vehicle)(db, actor, data, key, identity)
+
+
+def carrier_vehicle_types(db, actor):
+    return [{'id': row.id, 'name': row.data.get('name', '')} for row in db.scalars(select(Catalog).where(
+        Catalog.organization_id == actor.organization_id, Catalog.kind == 'VEHICLE_TYPE', Catalog.active.is_(True)))]

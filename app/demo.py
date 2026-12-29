@@ -81,7 +81,7 @@ def seed_demo(db):
     address = Address(text='123 Demo Street, Vancouver, BC V5Y 1V4, Canada', city='Vancouver',
         province='BC', postal_code='V5Y 1V4')
     shipper = save_shipper(db, dispatcher, ShipperData(name='Demo Shipper', kind='BUSINESS',
-        company_name='Demo Shipping Company', email='shipper@example.com', phone='6045550101',
+        company_name='Demo Shipping Company', email='carrier@example.com', phone='6045550101',
         warehouse=address, rate_card_id=fixed.id), 'demo-v1-shipper-create')
     vehicle = save_vehicle(db, dispatcher, VehicleData(name='Demo Van', unit_number='DEMO-001',
         parking_address=address.model_copy(update={'latitude': 49.26, 'longitude': -123.11}),

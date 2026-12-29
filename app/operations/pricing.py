@@ -102,10 +102,23 @@ def prepare_booking(db, actor, booking):
     return booking.model_copy(update={'items': items})
 
 
+def freight_card(db, actor):
+    """The company's agreed-rate card for freight loads, made on first use."""
+    card = db.scalar(select(RateCard).where(RateCard.organization_id == actor.organization_id, RateCard.active.is_(True),
+        RateCard.data['method'].astext == 'IMPORTED').order_by(RateCard.created_at, RateCard.id).limit(1))
+    if card: return card
+    card = RateCard(organization_id=actor.organization_id, code='FREIGHT_RATE', active=True, is_default=False,
+        data=RateData(name='Agreed broker rate', method='IMPORTED', minimum_subtotal=0,
+            apply_fuel=False, apply_service=False, apply_vehicle=False, apply_accessorials=False).model_dump(mode='json'))
+    db.add(card); db.flush()
+    return card
+
+
 def rate_card(db, actor, booking, shipper):
     """The card that prices a booking: an explicit override; else the Shipper's attached card for the booking's load size
     (each card prices one size); else the Shipper's default (first) card; else the company Default."""
     from .directory import shipper_rate_ids
+    if booking.broker is not None: return freight_card(db, actor)
     card_id = booking.rate_card_id
     if not card_id and shipper:
         cards = [card for card in (record(db, RateCard, actor, identity) for identity in shipper_rate_ids(db, actor, shipper)) if card.active]

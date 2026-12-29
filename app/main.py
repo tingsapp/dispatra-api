@@ -32,7 +32,9 @@ async def boundary(request: Request, call_next):
     request.state.request_id = str(uuid4())
     # A 200 KB PNG/JPEG expands to roughly 274 KB when encoded in a profile JSON body.
     logo_profile = re.fullmatch(r'/api/v1/companies/[^/]+/(?:shipper/profile|settings)', request.url.path)
-    body_limit = 3_000_000 if request.url.path.endswith('/evidence') else 524288 if logo_profile else 262144
+    # Carrier documents: a 5 MB file is about 6.7 MB as base64.
+    body_limit = 7_200_000 if request.method == 'POST' and request.url.path.endswith('/documents') and '/shippers/' in request.url.path \
+        else 3_000_000 if request.url.path.endswith('/evidence') else 524288 if logo_profile else 262144
     # A TMS webhook authenticates with an HMAC signature of the body, never a session, so browser checks do not apply.
     tms_webhook = request.method == 'POST' and TMS_WEBHOOK.match(request.url.path) is not None
     # API keys are sent explicitly by servers and never attached by browsers, so they carry no CSRF risk.

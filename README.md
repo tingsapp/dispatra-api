@@ -132,7 +132,7 @@ This ensures the installation's admin and creates the dedicated `demo` company (
 | --- | --- | --- |
 | Admin (platform) | `admin@example.com` | `/admin` |
 | Dispatcher | `dispatcher@example.com` | `/demo/` |
-| Shipper | `shipper@example.com` | `/demo/shipper` |
+| Carrier | `carrier@example.com` | `/demo/shipper` |
 | Driver | `driver@example.com` | `/demo/driver` |
 
 All four seeded demo accounts start with password `123456`, stored as separate Argon2 hashes in PostgreSQL. The first run writes a private, Git-ignored `.local/demo-accounts.json` file (mode 0600) containing initial login details. Reruns preserve passwords, profile edits, disabled accounts, and pricing edits. The admin is created only when the installation has none; an admin created earlier with `app.bootstrap` is kept unchanged and reported with no password. Change the demo admin password at `/admin/profile`, and never run `app.demo` on a production database. The command refuses an unrelated company already using `demo`; it is never run automatically on application startup. For a new database, use `--credentials-file` with a new path if an older credentials file already exists. The file contains initial credentials only and is not updated by later password changes.

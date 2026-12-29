@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
-from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, UniqueConstraint, CheckConstraint, Numeric, String, Text, Index, func
+from sqlalchemy import Date, DateTime, ForeignKey, ForeignKeyConstraint, UniqueConstraint, CheckConstraint, Numeric, String, Text, Index, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, declared_attr
 from app.models import Base, now
@@ -68,6 +68,8 @@ class Shipper(TenantRecord, Base):
     assigned_driver_id: Mapped[UUID | None]
     discount: Mapped[dict] = mapped_column(JSONB, default=lambda: {'kind': 'NONE', 'value': '0'})
     instructions: Mapped[str] = mapped_column(Text, default='')
+    # Freight desk: CarrierProfile (authority numbers, fee, factoring, rates, lanes); {} for local-delivery shippers.
+    freight: Mapped[dict] = mapped_column(JSONB, default=dict, server_default='{}')
     # Order-update emails from the company mailbox; quotes are sent on request regardless.
     email_updates: Mapped[bool] = mapped_column(default=True)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -89,8 +91,10 @@ class Vehicle(TenantRecord, Base):
     __tablename__ = 'vehicles'
     __table_args__ = (UniqueConstraint('organization_id', 'id'), UniqueConstraint('organization_id', 'number', name='vehicles_company_number'), UniqueConstraint('organization_id', 'plate', 'province'),
         CheckConstraint("length(btrim(coalesce(data->>'unit_number', ''))) BETWEEN 1 AND 50", name='vehicles_unit_required'),
-        ForeignKeyConstraint(['organization_id', 'type_id'], ['catalog_entries.organization_id', 'catalog_entries.id']))
+        ForeignKeyConstraint(['organization_id', 'type_id'], ['catalog_entries.organization_id', 'catalog_entries.id']),
+        ForeignKeyConstraint(['organization_id', 'carrier_id'], ['shippers.organization_id', 'shippers.id'], name='vehicles_carrier_company'))
     number: Mapped[str] = mapped_column(String(54))
+    carrier_id: Mapped[UUID | None]
     type_id: Mapped[UUID]
     plate: Mapped[str] = mapped_column(String(30))
     province: Mapped[str] = mapped_column(String(30))
@@ -106,8 +110,10 @@ class Driver(TenantRecord, Base):
     __tablename__ = 'drivers'
     __table_args__ = (UniqueConstraint('organization_id', 'id'), UniqueConstraint('organization_id', 'email'),
         UniqueConstraint('organization_id', 'number'),
-        ForeignKeyConstraint(['organization_id', 'vehicle_id'], ['vehicles.organization_id', 'vehicles.id']))
+        ForeignKeyConstraint(['organization_id', 'vehicle_id'], ['vehicles.organization_id', 'vehicles.id']),
+        ForeignKeyConstraint(['organization_id', 'carrier_id'], ['shippers.organization_id', 'shippers.id'], name='drivers_carrier_company'))
     number: Mapped[str] = mapped_column(String(30))
+    carrier_id: Mapped[UUID | None]
     name: Mapped[str] = mapped_column(String(160))
     email: Mapped[str] = mapped_column(String(254))
     phone: Mapped[str] = mapped_column(String(50))
@@ -301,3 +307,41 @@ class AttentionDismissal(TenantRecord, Base):
     order_version: Mapped[int]
     severity: Mapped[str | None] = mapped_column(String(12))
     dismissed_by: Mapped[UUID] = mapped_column(ForeignKey('users.id'))
+
+
+class FeeInvoice(TenantRecord, Base):
+    """A carrier's weekly dispatch fee invoice, stored once sent; amounts and loads are frozen at send time."""
+    __tablename__ = 'fee_invoices'
+    __table_args__ = (UniqueConstraint('organization_id', 'id'), UniqueConstraint('organization_id', 'number', name='fee_invoices_company_number'),
+        UniqueConstraint('organization_id', 'carrier_id', 'week_start', name='fee_invoices_carrier_week'),
+        CheckConstraint("status IN ('SENT','PAID')", name='fee_invoices_status_check'),
+        ForeignKeyConstraint(['organization_id', 'carrier_id'], ['shippers.organization_id', 'shippers.id']))
+    number: Mapped[str] = mapped_column(String(50))
+    carrier_id: Mapped[UUID]
+    week_start: Mapped[date] = mapped_column(Date)
+    week_end: Mapped[date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(10), default='SENT')
+    fee_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    gross: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    fee: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    tax: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    loads: Mapped[list] = mapped_column(JSONB)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_on: Mapped[date] = mapped_column(Date)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CarrierDocument(TenantRecord, Base):
+    """A carrier's paperwork file (agreement, authority, insurance...). Bytes are bounded base64 under carrier RLS."""
+    __tablename__ = 'carrier_documents'
+    __table_args__ = (UniqueConstraint('organization_id', 'id'),
+        ForeignKeyConstraint(['organization_id', 'carrier_id'], ['shippers.organization_id', 'shippers.id'], ondelete='CASCADE'))
+    carrier_id: Mapped[UUID]
+    kind: Mapped[str] = mapped_column(String(30))
+    file_name: Mapped[str] = mapped_column(String(200))
+    media_type: Mapped[str] = mapped_column(String(80))
+    size: Mapped[int]
+    digest: Mapped[str] = mapped_column(String(64))
+    content: Mapped[str] = mapped_column(Text)
+    expires_on: Mapped[date | None] = mapped_column(Date)

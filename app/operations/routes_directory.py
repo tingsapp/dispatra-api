@@ -1,3 +1,4 @@
+import base64
 from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
@@ -181,3 +182,71 @@ from .schemas import ShipperProfileUpdate
 @router.patch('/shipper/profile', response_model=ShipperView)
 def own_shipper_update(slug: str, data: ShipperProfileUpdate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.customer)):
     return directory.update_shipper_profile(db,user,data,idempotency_key)
+
+
+@router.get('/shipper/drivers', response_model=list[DriverView], tags=['Carrier fleet'])
+def carrier_drivers(slug: str, db: DB, user: User = Depends(auth.customer)):
+    """Freight: the signed-in carrier's own drivers."""
+    return directory.carrier_fleet(db, user, Driver)
+
+
+@router.post('/shipper/drivers', response_model=DriverView, status_code=201, tags=['Carrier fleet'])
+def carrier_create_driver(slug: str, data: DriverData, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.customer)):
+    return directory.carrier_save(db, user, Driver, data, idempotency_key)
+
+
+@router.put('/shipper/drivers/{identity}', response_model=DriverView, tags=['Carrier fleet'])
+def carrier_edit_driver(slug: str, identity: UUID, data: DriverUpdate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.customer)):
+    return directory.carrier_save(db, user, Driver, data, idempotency_key, identity)
+
+
+@router.get('/shipper/vehicles', response_model=list[VehicleView], tags=['Carrier fleet'])
+def carrier_vehicles(slug: str, db: DB, user: User = Depends(auth.customer)):
+    """Freight: the signed-in carrier's own trucks."""
+    return directory.carrier_fleet(db, user, Vehicle)
+
+
+@router.post('/shipper/vehicles', response_model=VehicleView, status_code=201, tags=['Carrier fleet'])
+def carrier_create_vehicle(slug: str, data: VehicleData, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.customer)):
+    return directory.carrier_save(db, user, Vehicle, data, idempotency_key)
+
+
+@router.put('/shipper/vehicles/{identity}', response_model=VehicleView, tags=['Carrier fleet'])
+def carrier_edit_vehicle(slug: str, identity: UUID, data: VehicleUpdate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.customer)):
+    return directory.carrier_save(db, user, Vehicle, data, idempotency_key, identity)
+
+
+@router.get('/shipper/vehicle-types', response_model=list[dict], tags=['Carrier fleet'])
+def carrier_vehicle_types(slug: str, db: DB, user: User = Depends(auth.customer)):
+    return directory.carrier_vehicle_types(db, user)
+
+
+from fastapi.responses import Response
+from . import carrier_documents
+from .schemas import CarrierDocumentInput, CarrierDocumentView
+
+
+@router.get('/shippers/{identity}/documents', response_model=list[CarrierDocumentView])
+def list_carrier_documents(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
+    """A carrier's paperwork, newest first, without the file bytes."""
+    return carrier_documents.list_documents(db,user,identity)
+
+
+@router.post('/shippers/{identity}/documents', response_model=CarrierDocumentView, status_code=201)
+def upload_carrier_document(slug: str, identity: UUID, data: CarrierDocumentInput, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Upload a PDF, JPG or PNG up to 5 MB. A new file of the same kind replaces the old one, except Other."""
+    return carrier_documents.upload_document(db,user,identity,data,idempotency_key)
+
+
+@router.get('/carrier-documents/{identity}/file')
+def carrier_document_file(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
+    """The file itself, shown inline in the browser."""
+    row = carrier_documents.document_file(db,user,identity)
+    name = ''.join(char for char in row.file_name if char.isalnum() or char in ' .-_')[:120] or 'document'
+    return Response(base64.b64decode(row.content), media_type=row.media_type,
+        headers={'Content-Disposition': f'inline; filename="{name}"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@router.delete('/carrier-documents/{identity}', response_model=dict)
+def delete_carrier_document(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    return carrier_documents.delete_document(db,user,identity,data,idempotency_key)

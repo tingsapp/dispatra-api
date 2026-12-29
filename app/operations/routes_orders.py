@@ -7,11 +7,12 @@ from sqlalchemy import select
 from app import auth
 from app.models import User
 from app.routes import DB, OperationKey
-from . import orders, dispatch, quotes, issues, queries, mail
+from . import orders, dispatch, quotes, issues, queries, mail, fee_invoices
 from .common import record, settings
 from .models import Order, Route, Quote, Issue, Shipper, Catalog, EmailDelivery
 from .schemas import (OrderCompletion, ProgressUpdateView, Booking, OrderUpdate, OrderView, PriceView, QuoteView, Assignment,
-    AssignmentView, RouteView, RouteCommand, Version, IssueInput, IssueView, IssueResolve, CatalogView, DeliveryProofView, BookingPreferences, BookingDriverView, RoadPathView, QuoteSend, EmailDeliveryView, TrackingView, ExtraTimeDecision)
+    AssignmentView, RouteView, RouteCommand, Version, IssueInput, IssueView, IssueResolve, CatalogView, DeliveryProofView, BookingPreferences, BookingDriverView, RoadPathView, QuoteSend, EmailDeliveryView, TrackingView, ExtraTimeDecision, PaperUpdate,
+    FeeInvoiceView, FeeInvoiceCreate, FeeInvoicePaid)
 
 router = APIRouter(prefix='/api/v1/companies/{slug}', tags=['Orders, quotes and delivery'])
 
@@ -105,6 +106,35 @@ def order_road_path(slug: str, identity: UUID, db: DB, user: User = Depends(book
 @router.put('/orders/{identity}', response_model=OrderView)
 def edit_order(slug: str, identity: UUID, data: OrderUpdate, db: DB, idempotency_key: OperationKey, user: User = Depends(booking_actor)):
     return orders.update_order(db,user,identity,data,idempotency_key)
+
+
+@router.post('/orders/{identity}/papers', response_model=OrderView)
+def mark_paper(slug: str, identity: UUID, data: PaperUpdate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Mark a freight load's rate con, BOL or POD received, or missing again."""
+    return orders.mark_paper(db,user,identity,data,idempotency_key)
+
+
+@router.get('/fee-invoices', response_model=list[FeeInvoiceView])
+def list_fee_invoices(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
+    """Sent and paid fee invoices, plus drafts worked out from delivered loads not invoiced yet."""
+    return fee_invoices.list_invoices(db,user)
+
+
+@router.post('/fee-invoices', response_model=FeeInvoiceView)
+def send_fee_invoice(slug: str, data: FeeInvoiceCreate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Freeze a finished week's draft for one carrier as a sent invoice."""
+    return fee_invoices.send_invoice(db,user,data,idempotency_key)
+
+
+@router.post('/fee-invoices/{identity}/paid', response_model=FeeInvoiceView)
+def mark_fee_invoice_paid(slug: str, identity: UUID, data: FeeInvoicePaid, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    return fee_invoices.mark_paid(db,user,identity,data,idempotency_key)
+
+
+@router.delete('/fee-invoices/{identity}', response_model=dict)
+def cancel_fee_invoice(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Cancel a sent, unpaid invoice; its loads go back to the draft."""
+    return fee_invoices.cancel_invoice(db,user,identity,data,idempotency_key)
 
 
 @router.post('/orders/{identity}/cancel', response_model=OrderView)
