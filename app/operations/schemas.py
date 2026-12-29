@@ -1422,6 +1422,8 @@ class BookingPreferences(BaseModel):
     default_service_id: UUID | None = None
     # Prefills new packages (Small parcel, and LTL when the company has no Pallet type).
     default_package_type_id: UUID | None = None
+    # Freight: the fee the signed-in carrier pays (its own, else the company standard); null for dispatchers and when unset.
+    dispatch_fee_percent: Decimal | None = None
 
 
 class FeeInvoiceLoad(BaseModel):

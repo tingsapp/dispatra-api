@@ -102,6 +102,21 @@ def list_invoices(db, actor):
     return [FeeInvoiceView.model_validate(row).model_dump(mode='json') for row in rows]
 
 
+def own_invoices(db, actor):
+    """The signed-in carrier's own weeks: invoices sent to it, plus the finished and current weeks not billed yet."""
+    _, data = settings(db, actor)
+    zone = ZoneInfo(data.time_zone)
+    today = now().astimezone(zone).date()
+    carrier = db.get(Shipper, actor.shipper_id)
+    if carrier is None or carrier.organization_id != actor.organization_id: raise HTTPException(404, 'Record not found.')
+    stored = db.scalars(select(FeeInvoice).where(FeeInvoice.organization_id == actor.organization_id, FeeInvoice.carrier_id == carrier.id)).all()
+    rows = [view(row, carrier, today) for row in stored]
+    for (carrier_id, _), group in drafts(db, actor, data, zone, stored, {carrier.id: carrier}).items():
+        if carrier_id == carrier.id: rows.append({'carrier_id': carrier_id, 'carrier_name': carrier.name, 'carrier_email': carrier.email, **group})
+    rows.sort(key=lambda row: row['week_start'], reverse=True)
+    return [FeeInvoiceView.model_validate(row).model_dump(mode='json') for row in rows]
+
+
 def send_invoice(db, actor, data_in, key):
     def run():
         company_lock(db, actor)

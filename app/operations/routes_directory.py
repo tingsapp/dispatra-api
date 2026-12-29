@@ -223,7 +223,8 @@ def carrier_vehicle_types(slug: str, db: DB, user: User = Depends(auth.customer)
 
 from fastapi.responses import Response
 from . import carrier_documents
-from .schemas import CarrierDocumentInput, CarrierDocumentView
+from fastapi import HTTPException
+from .schemas import CarrierDocumentInput, CarrierDocumentView, FeeInvoiceView
 
 
 @router.get('/shippers/{identity}/documents', response_model=list[CarrierDocumentView])
@@ -245,6 +246,34 @@ def carrier_document_file(slug: str, identity: UUID, db: DB, user: User = Depend
     name = ''.join(char for char in row.file_name if char.isalnum() or char in ' .-_')[:120] or 'document'
     return Response(base64.b64decode(row.content), media_type=row.media_type,
         headers={'Content-Disposition': f'inline; filename="{name}"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@router.get('/shipper/documents', response_model=list[CarrierDocumentView], tags=['Carrier fleet'])
+def own_carrier_documents(slug: str, db: DB, user: User = Depends(auth.customer)):
+    """Freight: the signed-in carrier's own paperwork, newest first, without the file bytes."""
+    return carrier_documents.list_documents(db, user, user.shipper_id)
+
+
+@router.post('/shipper/documents', response_model=CarrierDocumentView, status_code=201, tags=['Carrier fleet'])
+def own_carrier_upload(slug: str, data: CarrierDocumentInput, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.customer)):
+    """The carrier uploads its own paper (PDF, JPG or PNG up to 5 MB); a new file of the same kind replaces the old one."""
+    return carrier_documents.upload_document(db, user, user.shipper_id, data, idempotency_key)
+
+
+@router.get('/shipper/documents/{identity}/file', tags=['Carrier fleet'])
+def own_carrier_document_file(slug: str, identity: UUID, db: DB, user: User = Depends(auth.customer)):
+    row = carrier_documents.document_file(db, user, identity)
+    if row.carrier_id != user.shipper_id: raise HTTPException(404, 'Record not found.')
+    name = ''.join(char for char in row.file_name if char.isalnum() or char in ' .-_')[:120] or 'document'
+    return Response(base64.b64decode(row.content), media_type=row.media_type,
+        headers={'Content-Disposition': f'inline; filename="{name}"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@router.get('/shipper/fee-invoices', response_model=list[FeeInvoiceView], tags=['Carrier fleet'])
+def own_fee_invoices(slug: str, db: DB, user: User = Depends(auth.customer)):
+    """Freight: the signed-in carrier's weekly dispatch fee invoices."""
+    from . import fee_invoices
+    return fee_invoices.own_invoices(db, user)
 
 
 @router.delete('/carrier-documents/{identity}', response_model=dict)

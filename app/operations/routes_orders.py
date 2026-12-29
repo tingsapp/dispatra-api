@@ -299,4 +299,8 @@ def list_quotes(slug: str, db: DB, after: UUID | None = None, limit: int = Query
 @router.get('/booking-preferences', response_model=BookingPreferences)
 def booking_preferences(slug: str, db: DB, user: User = Depends(booking_actor)):
     _, config = settings(db, user)
-    return BookingPreferences(**{field:getattr(config,field) for field in BookingPreferences.model_fields})
+    values = {field: getattr(config, field) for field in BookingPreferences.model_fields if field != 'dispatch_fee_percent'}
+    if user.role == 'SHIPPER' and user.shipper_id:
+        from .models import Shipper
+        values['dispatch_fee_percent'] = fee_invoices.fee_rate(config, db.get(Shipper, user.shipper_id))
+    return BookingPreferences(**values)
