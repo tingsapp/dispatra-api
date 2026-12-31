@@ -11,34 +11,6 @@ from app.operations import email_worker
 from conftest import HEADERS, login, post, owner_engine
 from test_manual_operations import BASE, booking, check, new_order, assign, finish, setup
 
-
-def test_quote_email_is_queued_once_and_sent_from_snapshot(setup, monkeypatch):
-    w = setup
-    client = w['client']
-    body = booking(None, w['service'], w['type_id'], rate=w['fixed'])
-    quote = check(post(client, BASE + '/quotes', body), 201)
-    path = BASE + f'/quotes/{quote["id"]}/send'
-    payload = {'version': quote['version'], 'recipient': 'buyer@example.net'}
-    key = str(uuid4())
-    queued = check(post(client, path, payload, key), 202)
-    assert queued['status'] == 'PENDING' and queued['recipient'] == 'buyer@example.net'
-    assert check(post(client, path, payload, key), 202)['id'] == queued['id']
-    assert post(client, path, payload).status_code == 409
-    with TestClient(app, headers=HEADERS) as shipper:
-        login(shipper, 'customer', 'acme', w['shipper']['email'], w['shipper']['initial_password'])
-        assert post(shipper, path, payload).status_code == 403
-        assert shipper.get(BASE + f'/email-deliveries/{queued["id"]}').status_code == 403
-    delivered = []
-    monkeypatch.setattr(email_worker.smtp_transport, 'send', lambda message, account=None: delivered.append(message))
-    assert email_worker.poll_once('smtp-test') == 1
-    assert len(delivered) == 1
-    assert delivered[0].recipient == 'buyer@example.net'
-    assert 'Pickup:' in delivered[0].body_text and 'Total:' in delivered[0].body_text
-    assert 'alt="Dispatra"' in delivered[0].body_html and 'Price summary' in delivered[0].body_html
-    assert check(client.get(BASE + f'/email-deliveries/{queued["id"]}'))['status'] == 'SENT'
-    assert email_worker.poll_once('smtp-test') == 0
-
-
 def test_completion_does_not_queue_financial_email(setup, monkeypatch):
     w = setup
     order = new_order(w)
@@ -48,22 +20,6 @@ def test_completion_does_not_queue_financial_email(setup, monkeypatch):
     assert done['status'] == 'COMPLETED' and done['pricing'] == order['pricing']
     monkeypatch.setattr(email_worker.smtp_transport, 'send', lambda *args, **kwargs: pytest.fail('Completion queued an unexpected email'))
     assert email_worker.poll_once('smtp-test') == 0
-
-
-def test_unknown_smtp_acceptance_is_not_retried(setup, monkeypatch):
-    w = setup
-    quote = check(post(w['client'], BASE + '/quotes',
-        booking(None, w['service'], w['type_id'], rate=w['fixed'])), 201)
-    queued = check(post(w['client'], BASE + f'/quotes/{quote["id"]}/send',
-        {'version': quote['version'], 'recipient': 'buyer@example.net'}), 202)
-    def ambiguous(_, account=None):
-        raise email_worker.smtp_transport.UnknownAcceptance('SMTP_ACCEPTANCE_UNKNOWN')
-    monkeypatch.setattr(email_worker.smtp_transport, 'send', ambiguous)
-    assert email_worker.poll_once('smtp-test') == 1
-    saved = check(w['client'].get(BASE + f'/email-deliveries/{queued["id"]}'))
-    assert saved['status'] == 'UNKNOWN'
-    assert email_worker.poll_once('smtp-test') == 0
-
 
 def shipper_inbox(w):
     with TestClient(app, headers=HEADERS) as shipper:

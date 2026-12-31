@@ -4,7 +4,7 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 from conftest import login, company, post, owner_engine
-from app.connectors import samsara, worker
+from app.connectors import samsara
 from app.integrations import client as transport
 
 BASE='/api/v1/companies/acme/integrations/connectors'
@@ -45,7 +45,6 @@ def test_token_test_does_not_save_and_connect_reverifies_encrypted_token(client,
     with owner_engine.connect() as db:
         saved=db.execute(text("SELECT credentials,next_attempt_at,organization_id,id FROM connector_connections WHERE provider='samsara'")).one()
         assert TOKEN not in saved.credentials and saved.next_attempt_at is None
-    assert worker.claim(saved.organization_id,saved.id) is None
     assert post(client,BASE+'/samsara/connect',body()).status_code==409
     checked=post(client,BASE+'/samsara/sync',{'version':row['version']})
     assert checked.status_code==200 and checked.json()['status']=='CONNECTED'
@@ -81,9 +80,7 @@ def test_existing_account_cannot_be_replaced_and_revoked_token_requires_reconnec
 
 def test_other_company_and_shipper_cannot_test_or_connect(client,samsara_account):
     assert client.post(BASE.replace('/acme/','/other/')+'/samsara/test',json=body()).status_code==404
-    rates=client.get('/api/v1/companies/acme/rate-cards').json()
-    fixed=next(row['id'] for row in rates if row['data']['method']=='FIXED')
-    reply=post(client,'/api/v1/companies/acme/shippers',dict(name='Test Shipper',kind='BUSINESS',company_name='Test Shipper',email='samsara-shipper@example.com',phone='6045550198',rate_card_id=fixed,warehouse=dict(text='123 Main Street, Vancouver, BC V5Y 1V4, Canada',city='Vancouver',province='BC',postal_code='V5Y 1V4',latitude=49.26,longitude=-123.11)))
+    reply=post(client,'/api/v1/companies/acme/shippers',dict(name='Test Shipper',kind='BUSINESS',company_name='Test Shipper',email='samsara-shipper@example.com',phone='6045550198',warehouse=dict(text='123 Main Street, Vancouver, BC V5Y 1V4, Canada',city='Vancouver',province='BC',postal_code='V5Y 1V4',latitude=49.26,longitude=-123.11)))
     assert reply.status_code==201,reply.text
     login(client,'customer','acme','samsara-shipper@example.com',reply.json()['initial_password'])
     assert client.post(BASE+'/samsara/test',json=body()).status_code==403

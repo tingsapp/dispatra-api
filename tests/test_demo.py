@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.demo import seed_demo, DEMO_ID, DISPATCHER_ID, ADMIN_ID
 from app.main import app
 from app.models import Organization, User, Operation
-from app.operations.models import Driver, Shipper, Vehicle, RateCard, Catalog, DutySession
+from app.operations.models import Driver, Shipper, Vehicle, Catalog, DutySession
 from app.security import hash_password, verify
 from conftest import HEADERS, owner_engine, login
 
@@ -41,7 +41,7 @@ def test_demo_logins_pricing_and_repeat_preserve_edits():
             assert result['organization']['slug'] == 'demo'
             base = '/api/v1/companies/demo'
             if account['role'] == 'DISPATCHER':
-                assert len(client.get(base+'/rate-cards').json()) == 7
+                assert client.get(base+'/catalog').status_code == 200
                 assert client.get(base+'/drivers').status_code == 200
             elif account['role'] == 'SHIPPER':
                 assert client.get(base+'/shipper/profile').status_code == 200
@@ -59,18 +59,18 @@ def test_demo_logins_pricing_and_repeat_preserve_edits():
         driver.name = 'Edited Demo Driver'
         shipper = db.scalar(select(Shipper))
         shipper.company_name = 'Edited Demo Company'
-        rate = db.scalar(select(RateCard).where(RateCard.code == 'NBH-DIRECT'))
-        rate.data = {**rate.data, 'fixed_amount': '123'}
+        van = db.scalar(select(Catalog).where(Catalog.code == 'veh_1_ton'))
+        van.data = {**van.data, 'name': 'Edited Van'}
     replay = seed()
     assert replay['pricing']['created'] == 0
     assert all(a['initial_password'] is None for a in replay['accounts'])
     with Session(owner_engine) as db:
-        for model, count in [(Driver,1),(Shipper,1),(Vehicle,1),(RateCard,7),(Catalog,27),(DutySession,0)]:
+        for model, count in [(Driver,1),(Shipper,1),(Vehicle,1),(Catalog,10),(DutySession,0)]:
             assert db.scalar(select(func.count()).select_from(model)) == count
         assert db.scalar(select(func.count()).select_from(User).where(User.organization_id == DEMO_ID)) == 3
         assert db.scalar(select(Driver)).name == 'Edited Demo Driver'
         assert db.scalar(select(Shipper)).company_name == 'Edited Demo Company'
-        assert db.scalar(select(RateCard).where(RateCard.code == 'NBH-DIRECT')).data['fixed_amount'] == '123'
+        assert db.scalar(select(Catalog).where(Catalog.code == 'veh_1_ton')).data['name'] == 'Edited Van'
         assert verify(changed_password, db.get(User, DISPATCHER_ID).password_hash)
         assert verify(changed_password, db.get(User, ADMIN_ID).password_hash)
         assert db.scalar(select(func.count()).select_from(User).where(User.role == 'ADMIN')) == 1
@@ -85,7 +85,7 @@ def test_demo_refuses_an_unrelated_company():
     with pytest.raises(ValueError, match='conflicts'):
         seed()
     with Session(owner_engine) as db:
-        assert db.scalar(select(func.count()).select_from(RateCard)) == 0
+        assert db.scalar(select(func.count()).select_from(Catalog)) == 0
         assert db.get(User, DISPATCHER_ID) is None
 
 
@@ -111,7 +111,7 @@ def test_demo_is_atomic_when_profile_creation_fails(monkeypatch):
     with pytest.raises(ValueError, match='simulated driver failure'):
         seed()
     with Session(owner_engine) as db:
-        for model in [Organization, RateCard, Shipper, Vehicle]:
+        for model in [Organization, Catalog, Shipper, Vehicle]:
             assert db.scalar(select(func.count()).select_from(model)) == 0
         assert db.get(User, DISPATCHER_ID) is None
 

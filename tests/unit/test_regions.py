@@ -1,8 +1,6 @@
 import pytest
 from pydantic import ValidationError
 from app import regions
-from app.intake import booking
-from app.intake.extract import ExtractedAddress
 from app.operations.schemas import Address, DispatchZone
 
 
@@ -32,17 +30,3 @@ def test_address_accepts_us_and_keeps_country_consistent():
     with pytest.raises(ValidationError): Address(text='400 Broad St, Seattle', city='Seattle', province='WA', postal_code='98109', country='CA')
     with pytest.raises(ValidationError): Address(text='1 Main St, Vancouver', city='Vancouver', province='BC', postal_code='V6A 1A1', country='US')
     with pytest.raises(ValidationError): Address(text='400 Broad St, Seattle', city='Seattle', province='Washington', postal_code='98109', country='US')
-
-
-def stop(street, city, province, postal_code):
-    return type('Stop', (), {'kind': 'DROPOFF', 'use_shipper_warehouse': False,
-        'address': ExtractedAddress(street=street, city=city, province=province, postal_code=postal_code)})()
-
-
-def test_email_booking_address_reads_us_and_rejects_mixed_countries():
-    missing = []
-    found = booking.address(stop('400 Broad St', 'Seattle', 'Washington', '98109'), 1, {}, lambda text, postal: None, missing)
-    assert found == {'text': '400 Broad St, Seattle, WA 98109, USA', 'city': 'Seattle', 'province': 'WA', 'postal_code': '98109', 'country': 'US'}
-    assert missing == []
-    booking.address(stop('400 Broad St', 'Seattle', 'BC', '98109'), 1, {}, lambda text, postal: None, missing)
-    assert missing and 'incomplete' in missing[0]

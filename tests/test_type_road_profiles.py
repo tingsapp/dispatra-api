@@ -97,7 +97,7 @@ def test_existing_missing_profiles_stay_readable_but_must_be_completed_before_ty
  assert next(r for r in check(w['client'].get(BASE+'/routes')) if r['id']==route['id'])['version']==route['version']
 
 
-def test_new_vehicle_types_require_profiles_but_other_catalogues_do_not(setup):
+def test_new_vehicle_types_require_profiles_and_other_catalogues_are_retired(setup):
  w=setup;c=kind(w)
  data={k:v for k,v in c['data'].items() if k!='road_profile'}
  for profile in ['omitted',None]:
@@ -105,8 +105,7 @@ def test_new_vehicle_types_require_profiles_but_other_catalogues_do_not(setup):
   assert post(w['client'],BASE+'/catalog',dict(kind='VEHICLE_TYPE',code='NEW_TYPE',data=payload)).status_code==422
  created=check(post(w['client'],BASE+'/catalog',dict(kind='VEHICLE_TYPE',code='NEW_TYPE',data={**data,'road_profile':PROFILE})),201)
  assert created['data']['road_profile']==PROFILE
- service=check(post(w['client'],BASE+'/catalog',dict(kind='SERVICE',code='NEW_SERVICE',data=dict(name='New service'))),201)
- assert service['data']['road_profile'] is None
+ assert post(w['client'],BASE+'/catalog',dict(kind='SERVICE',code='NEW_SERVICE',data=dict(name='New service'))).status_code==422
 
 
 @pytest.mark.parametrize('started', [False, True])

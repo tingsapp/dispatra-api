@@ -45,7 +45,6 @@ def test_reset_clears_business_history_keeps_owner_config_and_retry_preserves_ne
             assert replay == result
             assert db.scalar(text('SELECT count(*) FROM organizations')) == 1
             assert db.scalar(text('SELECT count(*) FROM company_settings')) == 1
-            assert db.scalar(text('SELECT count(*) FROM rate_cards')) > 0
             assert db.scalar(text('SELECT count(*) FROM catalog_entries')) > 0
             assert db.scalar(text("SELECT count(*) FROM audit_events WHERE action='platform_owner.data_reset'")) == 1
         assert fresh['slug'] == 'fresh'

@@ -13,7 +13,7 @@ from app.models import now
 from app.services import audit
 from app.operations import dispatch, orders
 from app.operations.common import command, record, settings
-from app.operations.models import Order, OrderStop, Route, RouteStop, Driver, DutySession, Catalog, RateCard
+from app.operations.models import Order, OrderStop, Route, RouteStop, Driver, DutySession, Catalog
 from app.order_watch.models import Incident
 from app.operations.schemas import RouteCommand, Version
 from . import cleanup, drafting, provider, records, workspace
@@ -112,9 +112,6 @@ def prepare(db, actor, plan, context=None, history=None):
     """Resolve the record the dispatcher named and draft the change without saving anything."""
     if plan.entity == 'MESSAGE' and plan.operation == 'SEND':
         return workspace.message_proposal(db, actor, plan, records.operation, context)
-    if plan.entity == 'REQUEST':
-        try: return workspace.requests(db, actor, plan, records.operation)
-        except drafting.Incomplete as error: return ask(error.problems, 'order')
     if plan.operation == 'UNASSIGN' and plan.entity in {'ORDER', 'DRIVER'}:
         name, op = records.operation('ORDER', 'UNASSIGN')
         return unassign_request(db, actor, name, op, plan, context, history)
@@ -124,21 +121,18 @@ def prepare(db, actor, plan, context=None, history=None):
     entity, verb = name.split('.')
     noun = records.NOUNS[entity]
     try:
-        if name == 'ORDER.CREATE': return new_order(db, actor, plan, op)
+        if name == 'ORDER.CREATE': return reply('Add a new load with New load on the Loads page: it copies the details from the broker’s rate con.')
         if name == 'ISSUE.CREATE': return report_issue(db, actor, name, op, plan, context)
-        if name == 'ORDER.EXTRA_TIME': return decide_extra_time(db, actor, name, op, plan, context)
         if name == 'INCIDENT.ACKNOWLEDGE': return acknowledge_incident(db, actor, name, op, plan, context)
         if verb == 'CREATE': return create(db, actor, entity, name, op, plan)
         if entity == 'SETTINGS': return update(db, actor, entity, name, op, plan, settings(db, actor)[0], 'company settings')
         if entity == 'NOTIFICATION': return cleanup.notifications(db, actor, name, op)
         if name == 'ISSUE.RESOLVE_ALL': return cleanup.resolve_issues(db, actor, name, op, plan)
         if name == 'ALERT.CLEAR_ALL': return cleanup.clear_alerts(db, actor, name, op, plan)
-        if name == 'QUOTE.SEND': return workspace.send_quote(db, actor, name, op, plan)
         if entity == 'CONNECTOR': return workspace.connector(db, actor, name, op, plan)
-        if entity in {'TMS', 'MAILBOX'}:
+        if entity == 'MAILBOX':
             row = records.company_record(db, actor.organization_id, entity)
-            if row is None: return reply(f'The {noun} isn’t set up yet. Set it up in Integrations first; its password or key can’t be entered in chat.')
-            if verb == 'SYNC': return proposal(name, op, f'the {noun}', {}, [{'field': 'Drivers and vehicles', 'after': 'Imported from the TMS now'}])
+            if row is None: return reply(f'The {noun} isn’t set up yet; its password can’t be entered in chat.')
             return update(db, actor, entity, name, op, plan, row, f'the {noun}')
         if entity == 'ISSUE': return resolve_issue(db, actor, name, op, plan, context)
         term = plan.target.strip()
@@ -174,11 +168,9 @@ def context(db, actor):
     zone = company_zone(db, actor.organization_id)
     catalog = db.execute(select(Catalog.kind, Catalog.code, Catalog.data['name'].astext).where(
         Catalog.organization_id == actor.organization_id, Catalog.active.is_(True))).all()
-    cards = db.scalars(select(RateCard.data['name'].astext).where(RateCard.organization_id == actor.organization_id, RateCard.active.is_(True))).all()
     return zone, {'company_time_zone': str(zone), 'company_local_now': datetime.now(zone).replace(microsecond=0, tzinfo=None).isoformat(),
         'company_units': {'weight': config.weight_unit, 'dimension': config.dimension_unit, 'distance': config.distance_unit},
-        'catalogue': {kind.lower(): [name or code for k, code, name in catalog if k == kind] for kind in records.CATALOG},
-        'rate_cards': list(cards)}
+        'catalogue': {kind.lower(): [name or code for k, code, name in catalog if k == kind] for kind in records.CATALOG}}
 
 
 def schema(op):
@@ -188,7 +180,7 @@ def schema(op):
     shape['required'] = [field for field in shape.get('required', []) if field != 'version' and field not in workspace.SECRETS]
     for name, definition in [('', shape), *shape.get('$defs', {}).items()]:
         for key, field in definition.get('properties', {}).items():
-            entity = 'ACCESSORIAL' if name == 'AccessorialSelection' and key == 'id' else drafting.REFERENCES.get(key)
+            entity = drafting.REFERENCES.get(key)
             if entity:
                 optional = 'null' in json.dumps(field)
                 field.clear(); field.update(type=['string', 'null'] if optional else 'string',
@@ -286,49 +278,7 @@ def create(db, actor, entity, name, op, plan):
     data = body.get('data', body)
     subject = data.get('company_name') or data.get('name') or body.get('code') or f'a new {records.NOUNS[entity]}'
     lines = drafting.lines(None, normalized(db, actor, op, body, zone))
-    if entity == 'QUOTE':
-        # A quote is for a prospect: priced by a chosen rate card, never for an existing shipper.
-        if body.get('shipper_id') or not body.get('rate_card_id'):
-            return reply('Which rate card should the quote use? Quotes are for new customers; existing shippers get orders.')
-        lines.insert(0, price_line(db, actor, op, body))
     return proposal(name, op, subject, body, lines)
-
-
-def price_line(db, actor, op, body):
-    try: price = orders.price_or_review(db, actor, orders.authorized_booking(actor, op.body.model_validate(body), prospect=True))
-    except HTTPException as error: return {'field': 'Price', 'after': f'Not priced: {error.detail}'}
-    total = price.get('total')
-    return {'field': 'Price', 'after': f'{price.get("currency", "")} {total}'.strip() if total is not None
-        else f'Needs price review: {price.get("review_reason") or "not priced"}'}
-
-
-def new_order(db, actor, plan, op):
-    """New Orders use the Order agent's booking extraction, the same path as email intake."""
-    from app.intake import booking, extract, geocode
-    from app.intake.service import booking_context
-    term = plan.target.strip()
-    if not term: return reply('Which shipper is this order for?')
-    shippers = records.find(db, actor.organization_id, 'SHIPPER', term)
-    if not shippers: return reply(f'I couldn’t find a shipper matching “{term}”.')
-    if len(shippers) > 1:
-        return reply(f'More than one shipper matches “{term}”: {", ".join(records.label("SHIPPER", s) for s in shippers)}. Which one?')
-    shipper = shippers[0]
-    ctx = booking_context(db, actor.organization_id, shipper)
-    hint = {'name': shipper.company_name or shipper.name, 'warehouse_city': (shipper.warehouse or {}).get('city')}
-    # Like the manual New Order form, a dispatcher who names no service level gets the company default.
-    default = next((s['name'] for s in ctx['services'] if s['id'] == ctx['default_service_id']), None)
-    body = plan.request + (f'\nIf no service level is stated, use {default}.' if default else '')
-    try: result = extract.extract({'subject': 'Dispatcher chat booking', 'body': body, 'received_at': now().isoformat()}, {**ctx, 'shipper': hint})
-    except extract.Unavailable: return reply(UNAVAILABLE)
-    if isinstance(result, extract.ExtractionBatch): return reply('That sounds like more than one order. Let’s create them one at a time.')
-    if result.review_reasons: raise drafting.Incomplete(result.review_reasons)
-    if not result.is_order_request: return reply('Tell me the pickup, drop-off, time and items for the new order.')
-    draft, missing = booking.build(result, ctx, geocode.verify)
-    if missing: raise drafting.Incomplete(missing)
-    body = drafting.validate(op.body, draft)
-    lines = drafting.lines(None, normalized(db, actor, op, body, company_zone(db, actor.organization_id)))
-    lines.insert(0, price_line(db, actor, op, body))
-    return proposal('ORDER.CREATE', op, f'a new order for {records.label("SHIPPER", shipper)}', body, lines, references=reference('SHIPPER', shipper))
 
 
 def close(db, actor, entity, name, op, row):
@@ -596,29 +546,6 @@ def acknowledge_incident(db, actor, name, op, plan, context=None):
     return proposal(name, op, f'{row.title} on order {order.number}', body,
         [{'field': 'Operational issue', 'after': row.title}, {'field': 'Status', 'before': 'Open', 'after': 'Acknowledged'}],
         row.id, reference('ORDER', order))
-
-
-def decide_extra_time(db, actor, name, op, plan, context=None):
-    order, problem = _one_order_for_action(db, actor, plan, context)
-    if problem: return problem
-    stops = ((order.pricing or {}).get('extra_time') or {}).get('stops', [])
-    if order.status != 'COMPLETED' or not stops:
-        return reply(f'Order {order.number} has no completed extra time to review.', reference('ORDER', order))
-    request = plan.request.lower()
-    charge = False if re.search(r'\b(waive|forgive|remove|do not charge|don.t charge|dont charge|not charge|without charging)\b', request) else (
-        True if re.search(r'\b(charge|bill)\b', request) else None)
-    if charge is None: return reply('Should I charge or waive the extra time?', reference('ORDER', order))
-    matches = [stop for stop in stops if str(stop.get('stop', '')).lower() in request] if len(stops) > 1 else stops
-    if len(matches) != 1:
-        return reply('Which stop’s extra time? ' + ', '.join(str(stop.get('stop', 'Stop')) for stop in stops),
-            reference('ORDER', order))
-    stop = matches[0]
-    body = op.body.model_validate({'version': order.version, 'stop_id': stop['stop_id'], 'charge': charge}).model_dump(mode='json')
-    after = 'Charged' if charge else 'Waived'
-    return proposal(name, op, f'{stop["stop"]} on order {order.number}', body,
-        [{'field': 'Extra time', 'before': str(stop['status']).title(), 'after': after},
-            {'field': 'Minutes over', 'after': str(stop.get('minutes_over', 0))},
-            {'field': 'Amount', 'after': str(stop.get('amount', 0))}], order.id, reference('ORDER', order))
 
 
 def resolve_issue(db, actor, name, op, plan, context=None):

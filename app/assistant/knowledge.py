@@ -1,7 +1,7 @@
 """Workspace-wide operational knowledge projections for the dispatcher chat assistant.
 
 Gives Dispatra fresh, tenant-scoped, bounded facts across company settings, fleet capabilities,
-schedule/performance totals, catalog/rate cards, integrations, incoming request details, quotes,
+schedule/performance totals, catalog/rate cards, integrations,
 unread notifications/messages, archived order fallback, and entity deep-dives — without leaking
 secrets, credentials, or raw JSON.
 """
@@ -15,12 +15,11 @@ from app.chat.models import Conversation, Message, ReadPosition
 from app.connectors.catalog import BY_ID as CONNECTOR_INFO
 from app.connectors.models import Connection
 from app.events.models import Notification
-from app.intake.models import EmailIntake, MailboxConnection
-from app.integrations.models import TmsConnection, TmsInbox
+from app.intake.models import MailboxConnection
 from app.operations.calendar import DAY_NAMES, day_bounds
 from app.operations.models import (
-    Catalog, Driver, DutySession, EmailDelivery, Evidence, Location,
-    Order, OrderStop, Quote, RateCard, Route, RouteStop, Shipper, ShipperRateCard, Vehicle,
+    Catalog, Driver, DutySession, Evidence, Location,
+    Order, OrderStop, Route, RouteStop, Shipper, Vehicle,
 )
 from app.operations.schemas import SettingsData
 from .diagnostics import (
@@ -96,7 +95,6 @@ def company_settings_summary(config: SettingsData | None, observed: datetime, zo
     ][:10]
     return {
         'dispatch_mode': config.dispatch_mode,
-        'tms_mode': 'External TMS' if config.tms_workspace else 'Built-in Dispatra TMS',
         'time_zone': config.time_zone,
         'currency': config.currency,
         'units': {'weight': config.weight_unit, 'dimension': config.dimension_unit, 'distance': config.distance_unit},
@@ -104,12 +102,7 @@ def company_settings_summary(config: SettingsData | None, observed: datetime, zo
         'upcoming_holidays': upcoming_holidays,
         'gst_percent': str(config.gst_percent) if config.gst_enabled else None,
         'provincial_tax_percent': str(config.provincial_percent) if config.provincial_enabled else None,
-        'fuel_surcharge_percent': str(config.fuel_percent) if config.fuel_enabled else None,
-        'extra_time': (
-            {'free_minutes': config.extra_time_minutes, 'charge_per_block': f'{config.currency} {config.extra_time_amount}'}
-            if config.extra_time_amount > 0 else 'Disabled'
-        ),
-        'quote_validity_days': config.quote_validity_days,
+        'dispatch_fee_percent': str(config.dispatch_fee_percent) if config.dispatch_fee_percent is not None else None,
     }
 
 
@@ -181,51 +174,22 @@ def fleet_summary(db, org, observed: datetime, zone: ZoneInfo) -> dict:
     return {'active_drivers': len(drivers), 'on_duty_free': free_on_duty, 'drivers': entries}
 
 
-def catalog_and_rates(db, org) -> dict:
-    """Detailed active catalog (services, accessorials, vehicle/package types) and rate cards."""
+def equipment(db, org) -> dict:
+    """The company's active equipment (vehicle types). Loads are billed at the broker's agreed rate, so there are no rate cards."""
     if db is None: return {}
-    rows = db.scalars(select(Catalog).where(Catalog.organization_id == org, Catalog.active.is_(True)).order_by(Catalog.kind, Catalog.code)).all()
-    cards = db.scalars(select(RateCard).where(RateCard.organization_id == org, RateCard.active.is_(True)).order_by(RateCard.is_default.desc(), RateCard.code)).all()
-    services, accessorials, vehicle_types, package_types = [], [], [], []
-    for row in rows:
-        d = row.data or {}
-        name = d.get('name') or row.code
-        if row.kind == 'SERVICE':
-            services.append({'name': name, 'code': row.code, 'exclusive_vehicle': bool(d.get('exclusive_vehicle')), 'window_hours': d.get('window_hours')})
-        elif row.kind == 'ACCESSORIAL':
-            accessorials.append({
-                'name': name, 'code': row.code, 'amount': d.get('amount'),
-                'required_equipment': list(d.get('required_equipment') or []), 'required_crew': d.get('required_crew', 1),
-            })
-        elif row.kind == 'VEHICLE_TYPE':
-            vehicle_types.append({'name': name, 'code': row.code, 'equipment': list(d.get('equipment') or [])})
-        elif row.kind == 'PACKAGE_TYPE':
-            package_types.append({'name': name, 'code': row.code})
-    return {
-        'services': services, 'accessorials': accessorials, 'vehicle_types': vehicle_types, 'package_types': package_types,
-        'rate_cards': [{'name': (c.data or {}).get('name') or c.code, 'code': c.code,
-            'method': (c.data or {}).get('method'), 'is_default': bool(c.is_default)} for c in cards],
-    }
-
+    rows = db.scalars(select(Catalog).where(Catalog.organization_id == org, Catalog.kind == 'VEHICLE_TYPE', Catalog.active.is_(True)).order_by(Catalog.code)).all()
+    return {'vehicle_types': [{'name': (row.data or {}).get('name') or row.code, 'code': row.code,
+        'equipment': list((row.data or {}).get('equipment') or [])} for row in rows]}
 
 def integrations_health(db, org, zone: ZoneInfo) -> dict:
-    """Mailbox, External TMS, and connector connection statuses, last sync times, and errors (zero secrets)."""
+    """Company mailbox and connector connection statuses and errors (zero secrets)."""
     if db is None: return {}
     mailbox = db.scalar(select(MailboxConnection).where(MailboxConnection.organization_id == org))
-    tms = db.scalar(select(TmsConnection).where(TmsConnection.organization_id == org))
     conns = db.scalars(select(Connection).where(Connection.organization_id == org).order_by(Connection.provider)).all()
     return {
-        'order_mailbox': (
-            {'configured': True, 'enabled': bool(mailbox.enabled), 'last_polled_at': format_local(mailbox.last_polled_at, zone),
-             'last_error': mailbox.last_error}
+        'company_mailbox': (
+            {'configured': True, 'last_error': mailbox.last_error}
             if mailbox is not None else {'configured': False}
-        ),
-        'external_tms': (
-            {'configured': True, 'enabled': bool(tms.enabled), 'sync_method': tms.sync_method,
-             'last_fleet_sync_at': format_local(tms.last_fleet_sync_at, zone),
-             'last_order_poll_at': format_local(tms.last_order_poll_at, zone),
-             'last_error': tms.last_error, 'last_status_error': tms.last_status_error}
-            if tms is not None else {'configured': False}
         ),
         'connectors': [
             {'name': CONNECTOR_INFO[c.provider].name if c.provider in CONNECTOR_INFO else c.provider,
@@ -234,74 +198,6 @@ def integrations_health(db, org, zone: ZoneInfo) -> dict:
             for c in conns
         ],
     }
-
-
-def waiting_requests_detail(db, org, zone: ZoneInfo) -> list[dict]:
-    """Waiting email & TMS intake requests with exact missing fields, summaries, and error codes."""
-    if db is None: return []
-    from . import records
-    emails, tms_rows = records.open_requests(db, org, limit=8)
-    items = []
-    for row in emails:
-        entry = {
-            'kind': 'email', 'sender': row.from_name or row.from_address,
-            'subject': (row.subject or '(no subject)')[:80], 'status': row.status.replace('_', ' ').lower(),
-            'received_at': format_local(row.received_at, zone),
-        }
-        if row.missing: entry['missing'] = list(row.missing)[:6]
-        if row.summary: entry['summary'] = row.summary[:160]
-        if row.error_code: entry['error_code'] = row.error_code
-        items.append(entry)
-    for row in tms_rows:
-        entry = {
-            'kind': 'tms', 'external_id': row.external_id, 'status': row.status.replace('_', ' ').lower(),
-            'received_at': format_local(row.received_at, zone),
-        }
-        if row.missing: entry['missing'] = list(row.missing)[:6]
-        if row.error_code: entry['error_code'] = row.error_code
-        items.append(entry)
-    return items[:10]
-
-
-def recent_quotes(db, org, observed: datetime, zone: ZoneInfo) -> list[dict]:
-    """Latest 5 quotes with price, expiry, shipper, route summary, and delivery status."""
-    if db is None: return []
-    rows = db.scalars(select(Quote).where(Quote.organization_id == org).order_by(Quote.created_at.desc(), Quote.id.desc()).limit(5)).all()
-    if not rows: return []
-    ids = [r.id for r in rows]
-    deliveries = {}
-    for row in db.scalars(select(EmailDelivery).where(EmailDelivery.organization_id == org, EmailDelivery.quote_id.in_(ids))
-                          .order_by(EmailDelivery.created_at.desc())).all():
-        deliveries.setdefault(row.quote_id, row)
-    shipper_ids = {r.facts.get('shipper_id') for r in rows if (r.facts or {}).get('shipper_id')}
-    shippers = {str(s.id): (s.company_name or s.name) for s in db.scalars(
-        select(Shipper).where(Shipper.organization_id == org, Shipper.id.in_(shipper_ids))).all()} if shipper_ids else {}
-    out = []
-    for q in rows:
-        pricing, facts = q.pricing or {}, q.facts or {}
-        total = f'{pricing.get("currency", "")} {pricing["total"]}'.strip() if pricing.get('status') == 'PRICED' and pricing.get('total') is not None else None
-        expires = pricing.get('expires_at')
-        expired = False
-        expires_text = None
-        if expires:
-            try:
-                exp_dt = datetime.fromisoformat(expires)
-                expired = exp_dt < observed
-                expires_text = format_local(exp_dt, zone)
-            except ValueError: pass
-        stops = facts.get('stops') or []
-        pickup = next((s.get('address', {}).get('text', '') for s in stops if s.get('kind') == 'PICKUP'), '')
-        dropoff = next((s.get('address', {}).get('text', '') for s in stops if s.get('kind') == 'DROPOFF'), '')
-        sent = deliveries.get(q.id)
-        out.append({
-            'created_at': format_local(q.created_at, zone),
-            'shipper': shippers.get(str(facts.get('shipper_id') or '')),
-            'total': total or f'Needs pricing review ({pricing.get("review_reason") or "pending"})',
-            'expires_at': expires_text, 'expired': expired,
-            'pickup': pickup[:100], 'dropoff': dropoff[:100],
-            'email_status': sent.status.lower() if sent else 'not sent',
-        })
-    return out
 
 
 def inbox_summary(db, actor, zone: ZoneInfo) -> dict:
@@ -441,26 +337,15 @@ def diagnose_vehicle(db, org, vehicle, zone: ZoneInfo) -> dict:
 
 
 def diagnose_shipper(db, org, shipper, zone: ZoneInfo) -> dict:
-    """Commercial terms, standing driver, rate cards, and open order counts for one Shipper."""
+    """Standing driver and open order counts for one carrier (Shipper account)."""
     standing = db.scalar(select(Driver.name).where(Driver.organization_id == org, Driver.id == shipper.assigned_driver_id)) if (db is not None and shipper.assigned_driver_id) else None
-    card_names = []
-    if db is not None:
-        links = db.scalars(select(ShipperRateCard.rate_card_id).where(
-            ShipperRateCard.organization_id == org, ShipperRateCard.shipper_id == shipper.id).order_by(ShipperRateCard.position)).all()
-        if not links and shipper.rate_card_id: links = [shipper.rate_card_id]
-        if links:
-            cards = {c.id: (c.data or {}).get('name') or c.code for c in db.scalars(
-                select(RateCard).where(RateCard.organization_id == org, RateCard.id.in_(links))).all()}
-            card_names = [cards[cid] for cid in links if cid in cards]
     open_orders = db.scalars(select(Order.number).where(
         Order.organization_id == org, Order.shipper_id == shipper.id, Order.archived_at.is_(None),
         Order.status.in_(('NEW', 'ASSIGNED', 'IN_PROGRESS'))).order_by(Order.scheduled_at.desc()).limit(6)).all() if db is not None else []
-    discount = shipper.discount or {}
     return {
         'name': shipper.name, 'company_name': shipper.company_name, 'number': shipper.number,
         'status': shipper.status, 'kind': shipper.kind, 'email_updates': bool(shipper.email_updates),
-        'standing_assigned_driver': standing, 'rate_cards': card_names,
-        'discount': discount if discount.get('kind') not in (None, 'NONE') else 'None',
+        'standing_assigned_driver': standing,
         'warehouse_address': (shipper.warehouse or {}).get('text'),
         'instructions': (shipper.instructions or '')[:240] or None,
         'open_orders': list(open_orders),

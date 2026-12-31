@@ -3,29 +3,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 from app.models import LoginSession, User, now
 from .common import changed, command, company_lock, record, version, operational_shipper
-from .models import Driver, Order, RateCard, Route, Shipper, ShipperRateCard, Vehicle
-
-
-def archive_rate(db, actor, identity, data, key):
-    def run():
-        company_lock(db, actor)
-        row = record(db, RateCard, actor, identity, True)
-        version(row, data.version)
-        if not row.active:
-            raise HTTPException(409, 'Rate Card is already deleted.')
-        if row.is_default:
-            raise HTTPException(409, 'Select another default Rate Card before deleting this one.')
-        linked = select(ShipperRateCard.shipper_id).where(ShipperRateCard.organization_id == actor.organization_id,
-            ShipperRateCard.rate_card_id == identity)
-        attached = db.scalar(select(Shipper.id).where(
-            Shipper.organization_id == actor.organization_id, Shipper.status == 'ACTIVE',
-            (Shipper.rate_card_id == identity) | Shipper.id.in_(linked)))
-        if attached:
-            raise HTTPException(409, 'Move active Shippers to another Rate Card first.')
-        row.active = False
-        changed(db, actor, row, 'rate.archived')
-        return {'id': str(row.id), 'version': row.version}
-    return command(db, actor, key, 'rate-archive:' + str(identity), data.model_dump(), run)
+from .models import Driver, Order, Route, Shipper, Vehicle
 
 
 def archive_shipper(db, actor, identity, data, key):

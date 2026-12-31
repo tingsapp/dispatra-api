@@ -59,19 +59,6 @@ class EmailTemplateTests(unittest.TestCase):
         self.assertIn('alt="Dispatra"', html)
         self.assertIn('If you did not create', html)
 
-    def test_quote_preserves_snapshot_amounts_and_escapes_every_field(self):
-        pricing = {'currency':'CAD', 'subtotal':'120.00', 'tax':'6.00', 'total':'126.00',
-                   'lines':[{'label':'Delivery <special>', 'amount':'120.00'}]}
-        text, html = templates.quote('A & B', 'Quote <ABC>', '<buyer@example.com>', pricing,
-                                     ['Pickup: <script>alert(1)</script>', 'Valid until: 2026-12-01'])
-        for value in ('120.00', '6.00', '126.00 CAD', '2026-12-01'):
-            self.assertIn(value, text)
-            self.assertIn(value, html)
-        self.assertNotIn('<script>', html)
-        self.assertIn('Delivery &lt;special&gt;', html)
-        self.assertIn('From A &amp; B', html)
-        self.assertIn('&lt;buyer@example.com&gt;', html)
-
     def test_order_notification_content_preferences_and_link_are_preserved(self):
         text, html = templates.order_update('A & B', '<Alice>', 'Driver assigned',
             'Order D-123: driver assigned.', 'https://example.com/acme/shipper?a=1&b=2')

@@ -14,7 +14,6 @@ from app.agents import activity
 from app.agents.models import AgentLog, AgentRun
 from conftest import HEADERS, login, owner_engine
 from test_manual_operations import setup, new_order
-from test_email_intake import agent, raw_email
 
 ROOT = '/api/v1/companies/acme/activity'
 
@@ -106,18 +105,3 @@ def test_existing_execution_events_reach_activity_with_authorized_order(setup):
     assert entry['order_id'] == created['id'] and entry['order_number'] == created['number']
     assert entry['actor'] == 'DISPATCHER' and entry['source'] == 'EVENT'
     assert setup['mobile'].get(ROOT).status_code == 403
-
-
-def test_new_email_receipt_enters_activity_once_without_private_email_contents(agent):
-    from app.intake import service
-    client = agent['client']
-    company_id = UUID(client.get('/api/v1/auth/me').json()['organization']['id'])
-    agent['inbox'].add(raw_email(subject='Private receipt subject', body='Private receipt body'))
-    assert service.poll_mailbox(company_id) == 1
-    first = client.get(ROOT).json()
-    receipts = [entry for entry in first['items'] if entry['kind'] == 'intake.received']
-    assert len(receipts) == 1 and receipts[0]['title'] == 'Email received'
-    assert receipts[0]['agent'] == 'ORDER'
-    assert 'Private receipt' not in str(first) and 'alice@example.com' not in str(first)
-    assert service.poll_mailbox(company_id) == 0
-    assert [row['id'] for row in client.get(ROOT).json()['items'] if row['kind'] == 'intake.received'] == [receipts[0]['id']]

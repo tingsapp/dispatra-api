@@ -6,12 +6,11 @@ from app.database import context
 from sqlalchemy import select, delete
 from app.models import now
 from app.services import audit
-from .models import Catalog, Order, OrderStop, OrderItem, Issue, Driver, Route, RouteStop, Vehicle
+from .models import Order, OrderStop, OrderItem, Issue, Driver, Route, RouteStop, Vehicle
 from .schemas import Booking, LoadPapers, OrderView
 from .common import record, command, version, changed, company_lock, operational_shipper, settings, located
 from .pricing import quote, prepare_booking
 from .calendar import outside_dispatch_hours
-from . import same_day
 from .identifiers import issue_number
 
 
@@ -20,7 +19,7 @@ def authorized_booking(actor, booking, prospect=False):
     if actor.role == 'SHIPPER':
         if booking.shipper_id and booking.shipper_id != actor.shipper_id: raise HTTPException(404, 'Shipper not found.')
         if booking.billing_shipper_id and booking.billing_shipper_id != actor.shipper_id: raise HTTPException(403, 'Billing account cannot be changed.')
-        if booking.rate_card_id or booking.adjustments or booking.distance_km is not None or booking.imported_total is not None or booking.imported_tax is not None or booking.internal_notes:
+        if booking.distance_km is not None or booking.imported_total is not None or booking.imported_tax is not None or booking.internal_notes:
             raise HTTPException(403, 'Commercial overrides require dispatcher access.')
         booking = booking.model_copy(update={'shipper_id': actor.shipper_id, 'billing_shipper_id': actor.shipper_id})
     if not prospect and booking.shipper_id is None: raise HTTPException(422, 'Select a Shipper for the Order.')
@@ -28,9 +27,8 @@ def authorized_booking(actor, booking, prospect=False):
 
 
 def check_open_hours(db, actor, booking):
-    """Shippers book pickups any day, weekends and holidays included (the HOLIDAY_WEEKEND Accessorial bills them), from
-    06:00 to 19:00; dispatchers and intake may schedule outside them. A Same-Day pickup time is a suggestion, so any time fits."""
-    if actor.role != 'SHIPPER' or booking.service_id in same_day.service_ids(db, actor.organization_id): return
+    """Carriers book pickups any day from 06:00 to 19:00; dispatchers may schedule outside those hours."""
+    if actor.role != 'SHIPPER': return
     reason = outside_dispatch_hours(settings(db, actor)[1], booking.scheduled_at)
     if reason: raise HTTPException(422, f'{reason} Choose a pickup time between 6:00 AM and 7:00 PM.')
 
@@ -54,15 +52,6 @@ def check_preferred_driver(db, actor, booking, current=None):
     identity = booking.preferred_driver_id
     if identity is None or str(identity) == current: return
     if not bookable_drivers(db, actor, identity): raise HTTPException(422, 'Choose an available driver or no preference.')
-
-
-def check_package_types(db, actor, booking, current=None):
-    """Each newly chosen Package Type must be an active company entry; an edit may keep one deleted since booking."""
-    kept = {item.get('package_type_id') for item in (current or {}).get('items', [])}
-    for identity in {item.package_type_id for item in booking.items if item.package_type_id}:
-        if str(identity) in kept: continue
-        entry = db.scalar(select(Catalog).where(Catalog.organization_id == actor.organization_id, Catalog.id == identity))
-        if not entry or entry.kind != 'PACKAGE_TYPE' or not entry.active: raise HTTPException(422, 'Choose an active package type.')
 
 
 def visible_order(db, actor, identity, lock=False):
@@ -169,12 +158,11 @@ def create_order(db, actor, data, key, source=None):
         company_lock(db, actor)
         booking = prepare_booking(db, actor, requested)
         check_preferred_driver(db, actor, booking)
-        check_package_types(db, actor, booking)
         check_open_hours(db, actor, booking)
         identity = uuid4()
         row = Order(id=identity, organization_id=actor.organization_id, number=issue_number(db, actor, Order, 'O'),
             shipper_id=booking.shipper_id, billing_shipper_id=booking.billing_shipper_id or booking.shipper_id,
-            service_id=booking.service_id, source=source or ('SHIPPER_PORTAL' if actor.role == 'SHIPPER' else 'DISPATCHER'), status='NEW',
+            source=source or ('SHIPPER_PORTAL' if actor.role == 'SHIPPER' else 'DISPATCHER'), status='NEW',
             scheduled_at=booking.scheduled_at, facts=booking.model_dump(mode='json'),
             booking=booking_snapshot(db, actor, booking), pricing=price_or_review(db, actor, booking))
         db.add(row); db.flush()
@@ -200,7 +188,6 @@ def update_order(db, actor, identity, data, key):
             if revision_route.status == 'PLANNED' and revision_route.locked:
                 raise HTTPException(409, 'Locked planned Routes cannot be changed. Unlock or release the Route before editing this Order.')
         check_preferred_driver(db, actor, booking, row.facts.get('preferred_driver_id'))
-        check_package_types(db, actor, booking, row.facts)
         if booking.scheduled_at != row.scheduled_at: check_open_hours(db, actor, booking)
         from .pricing import retain_price
         retain_price(db, row)
@@ -209,7 +196,6 @@ def update_order(db, actor, identity, data, key):
         row.facts, row.booking = booking.model_dump(mode='json'), booking_snapshot(db, actor, booking, row.booking)
         row.pricing = price_or_review(db, actor, booking)
         row.shipper_id, row.billing_shipper_id = booking.shipper_id, booking.billing_shipper_id or booking.shipper_id
-        row.service_id = booking.service_id
         row.scheduled_at = booking.scheduled_at
         revise_children(db, actor, row, booking, revision_route)
         if revision_route is not None:
@@ -240,6 +226,9 @@ def mark_paper(db, actor, identity, data, key):
     def run():
         row = visible_order(db, actor, identity, True); version(row, data.version)
         if row.status == 'CANCELLED': raise HTTPException(409, 'Cancelled loads keep the papers they had.')
+        if not data.received:
+            from .load_papers import remove
+            remove(db, row, data.paper, actor)
         papers = {**(row.facts.get('papers') or {}), data.paper: now().isoformat() if data.received else None}
         row.facts = {**row.facts, 'papers': LoadPapers.model_validate(papers).model_dump(mode='json')}
         changed(db, actor, row, 'order.updated')

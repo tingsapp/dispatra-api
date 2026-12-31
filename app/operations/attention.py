@@ -11,9 +11,6 @@ def flags(order, visits: dict[str, object], observed_at: datetime) -> list[tuple
     result = []
     if order.pricing.get('status') != 'PRICED':
         result.append(('PRICING', order.pricing.get('review_reason') or 'Pricing needs review.'))
-    elif order.status == 'NEW' and order.pricing.get('expires_at') and datetime.fromisoformat(order.pricing['expires_at']) < observed_at:
-        # Dispatch never assigns an expired quote, so it would wait unseen.
-        result.append(('PRICING', 'Quote expired; reprice the order so it can be dispatched.'))
     # Same-Day times are suggestions: never a late pickup or delivery at risk.
     if same_day.flexible(order):
         return result

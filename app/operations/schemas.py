@@ -118,9 +118,12 @@ def default_reason_policies():
     return [ReasonPolicy(code=r.code, label=r.label, stops=r.stops, responsibility=r.responsibility, charge=r.charge) for r in DEFAULT.company_rows()]
 
 
+RETIRED_SETTINGS = ('tms_workspace', 'fuel_enabled', 'fuel_percent', 'extra_time_minutes', 'extra_time_amount',
+    'quote_validity_days', 'default_service_id', 'default_package_type_id')
+
+
 class SettingsData(Input):
     company_name: Name = 'Dispatra Logistics'
-    tms_workspace: StrictBool = False
     contact_name: str = Field(default='', max_length=160)
     email: EmailStr | Literal[''] = ''
     phone: str = Field(default='', max_length=50)
@@ -137,11 +140,6 @@ class SettingsData(Input):
     gst_percent: Percent = Decimal('5')
     provincial_enabled: bool = False
     provincial_percent: Percent = Decimal('0')
-    fuel_enabled: bool = True
-    fuel_percent: Percent = Decimal('28.5')
-    # Extra time: the first N minutes at each stop are free, then each started N minutes costs the amount; 0 disables.
-    extra_time_minutes: int = Field(default=30, ge=5, le=480)
-    extra_time_amount: Money = Decimal('50')
     # The company's complete driver reason list (see stop_reasons); a reason left out is deleted. Order is fixed on read.
     stop_reasons: list[ReasonPolicy] = Field(default_factory=default_reason_policies, min_length=1, max_length=60)
     # Which built-ins the saved list has already seen (stop_reasons.ADDED); an older list gets the newer built-ins on read.
@@ -152,7 +150,6 @@ class SettingsData(Input):
     stop_minutes_ftl: int = Field(default=45, ge=0, le=480)
     # Legacy, not enforced: kept so saved settings and older clients still validate. Vehicle Maximum stops limits Routes.
     maximum_active_orders: int = Field(default=3, ge=1, le=100)
-    quote_validity_days: int = Field(default=14, ge=1, le=365)
     # AUTO: the Dispatch agent assigns priced, unassigned Orders inside its horizon; MANUAL: dispatchers assign, the agent only recommends.
     dispatch_mode: Literal['AUTO', 'MANUAL'] = 'MANUAL'
     # Spread work: in suggestions and AUTO, a driver with no open Orders comes before a busy one after on-time and zone fit.
@@ -160,24 +157,27 @@ class SettingsData(Input):
     # Company operating calendar: Shippers book pickups inside it and AUTO dispatch holds pickups outside it.
     work_hours: list[WorkDay] = Field(default_factory=default_work_hours, min_length=7, max_length=7)
     holidays: list[Holiday] = Field(default_factory=list, max_length=100)
-    # Manual new-order forms start on this active SERVICE; email intake resolves service from requested facts.
-    default_service_id: UUID | None = None
-    # Email intake falls back to this active PACKAGE_TYPE when it cannot infer an item's type.
-    default_package_type_id: UUID | None = None
     # Freight desk: the dispatcher's fee as a % of each delivered load's agreed rate; None until the company sets it.
     dispatch_fee_percent: Annotated[Decimal, Field(gt=0, le=50, max_digits=5, decimal_places=2)] | None = None
     # Fee invoices cover the week ending on this day and are due this many days after they are sent.
     invoice_week_ends: Literal['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'] = 'SUNDAY'
     invoice_due_days: int = Field(default=7, ge=0, le=60)
+    carrier_invoice_auto_send: bool = Field(default=False, description="On: once a load's POD file is uploaded, the carrier's "
+        "invoice goes to the broker or factoring company with the papers. Off: the dispatcher reviews and sends it.")
+    fee_invoice_auto_send: bool = Field(default=False, description="On: each finished week's fee invoice goes to the carrier the "
+        "day after the week ends. Off: finished weeks wait as drafts for the dispatcher to review and send.")
 
     @model_validator(mode='before')
     @classmethod
     def earlier_reason_fields(cls, data):
         # Saved by the first Stop reasons page (2026-11-26): switched-off reasons were deleted ones; per-reason notes,
         # photo and active flags and the review amount are gone. Separate dispatch zones were retired the same day:
-        # Zone Rate Cards supply dispatch zones, so saved or legacy-client lists are dropped.
+        # Saved or legacy-client lists are dropped.
         if not isinstance(data, dict): return data
         data = {k: v for k, v in data.items() if k not in ('extra_time_review_above', 'dispatch_zones')}
+        # The external-TMS plan and local-delivery pricing (fuel surcharge, extra time, quotes, service levels, package
+        # types) were retired (2026-12-31): loads are billed at the broker's agreed rate.
+        for key in RETIRED_SETTINGS: data.pop(key, None)
         # Traffic delay, Safety concern and Other issue became platform reasons (2026-12-09): saved rows are dropped.
         if isinstance(data.get('stop_reasons'), list): data['stop_reasons'] = current_labels(data['stop_reasons'])
         if isinstance(data.get('stop_reasons'), list) and any(isinstance(row, dict) and row.get('code') in PLATFORM for row in data['stop_reasons']):
@@ -294,89 +294,13 @@ class CatalogData(Input):
 
 
 class CatalogCreate(Input):
-    kind: Literal['SERVICE', 'ACCESSORIAL', 'VEHICLE_TYPE', 'PACKAGE_TYPE']
+    kind: Literal['VEHICLE_TYPE']
     code: Annotated[str, Field(min_length=1, max_length=60)]
     data: CatalogData
 
 
 class CatalogUpdate(Version):
     data: CatalogData
-
-
-class Zone(Input):
-    id: Name
-    name: Name
-    postal_codes: list[Fsa] = Field(min_length=1)
-
-
-class WeightBand(Input):
-    from_kg: Decimal = Field(ge=0, allow_inf_nan=False)
-    to_kg: Positive
-    prices: dict[str, Money]
-
-    @model_validator(mode='after')
-    def range_valid(self):
-        if self.to_kg <= self.from_kg: raise ValueError('Weight To must exceed From')
-        return self
-
-
-class RateData(Input):
-    @model_validator(mode='before')
-    @classmethod
-    def legacy_settlement_flag(cls, data):
-        # Retired invoice settlement metadata may still exist in saved Rate Cards.
-        return {key:value for key,value in data.items() if key != 'settle_actual'} if isinstance(data, dict) else data
-
-    name: Name
-    method: Literal['BASE_PLUS_DISTANCE', 'FIXED', 'ZONE', 'HOURLY', 'IMPORTED']
-    base_fee: Money = Decimal('20')
-    included_km: Money = Decimal('5')
-    per_km: Money = Decimal('1.5')
-    fixed_amount: Money = Decimal('55')
-    hourly_rate: Money = Decimal('85')
-    minimum_minutes: int = Field(default=120, ge=0, le=10080)
-    increment_minutes: int = Field(default=30, ge=1, le=1440)
-    minimum_subtotal: Money = Decimal('0')
-    dimensional_divisor: Positive = Decimal('5000')
-    zones: list[Zone] = Field(default_factory=list, max_length=100)
-    weight_bands: list[WeightBand] = Field(default_factory=list, max_length=200)
-    apply_fuel: bool = True
-    apply_service: bool = True
-    apply_vehicle: bool = True
-    apply_accessorials: bool = True
-    load_size: LoadSize = Field(default='LTL', description='The one load size this card prices. Cards saved before this field read as LTL.')
-
-    @model_validator(mode='after')
-    def bands_valid(self):
-        ids = [z.id for z in self.zones]
-        if len(set(ids)) != len(ids): raise ValueError('Duplicate zone identifiers')
-        previous = None
-        for band in sorted(self.weight_bands, key=lambda b: b.from_kg):
-            if previous is not None and band.from_kg < previous: raise ValueError('Weight ranges overlap')
-            if not set(band.prices).issubset(ids): raise ValueError('Price references an unknown zone')
-            previous = band.to_kg
-        return self
-
-
-class RateCreate(Input):
-    code: Annotated[str, Field(min_length=1, max_length=60)]
-    is_default: bool = False
-    data: RateData
-
-
-class RateUpdate(Version):
-    is_default: bool = False
-    active: bool = True
-    data: RateData
-
-
-class Discount(Input):
-    kind: Literal['NONE', 'PERCENT', 'FIXED'] = 'NONE'
-    value: Money = Decimal('0')
-    @model_validator(mode='after')
-    def percentage(self):
-        if self.kind == 'PERCENT' and self.value > 100: raise ValueError('Discount cannot exceed 100%')
-        return self
 
 
 class CarrierLane(Input):
@@ -402,8 +326,18 @@ class CarrierProfile(Input):
     lanes: list[CarrierLane] = Field(default_factory=list, max_length=30)
 
 
-CarrierDocumentKind = Literal['DISPATCH_AGREEMENT', 'OPERATING_AUTHORITY', 'INSURANCE', 'TAX_FORM', 'FACTORING_NOA', 'VOID_CHEQUE', 'OTHER']
+# POWER_OF_ATTORNEY: a limited power of attorney, needed when the dispatcher signs rate cons for the carrier (optional).
+CarrierDocumentKind = Literal['DISPATCH_AGREEMENT', 'OPERATING_AUTHORITY', 'INSURANCE', 'TAX_FORM', 'FACTORING_NOA', 'VOID_CHEQUE', 'POWER_OF_ATTORNEY', 'OTHER']
 DOCUMENT_TYPES = {'application/pdf': b'%PDF-', 'image/png': b'\x89PNG\r\n\x1a\n', 'image/jpeg': b'\xff\xd8\xff'}
+
+
+class CarrierDocumentRequest(Input):
+    kinds: list[CarrierDocumentKind] = Field(min_length=1, max_length=10, description='The documents the carrier should upload.')
+
+
+class CarrierDocumentRequested(BaseModel):
+    requested: list[str]
+    emailed: bool = Field(description='Also emailed: the company has a mailbox and the carrier keeps email updates on.')
 
 
 class CarrierDocumentInput(Input):
@@ -442,14 +376,18 @@ class ShipperData(Input):
     phone: Annotated[str, Field(max_length=50)] = ''
     # Freight carriers have no warehouse (each truck has its own parking address): omitted on edit keeps the saved one.
     warehouse: Address | None = None
-    # With `rate_card_ids` (in the dispatcher's order) this is the default card among them; alone it is a legacy single card.
-    rate_card_id: UUID | None = None
-    rate_card_ids: list[UUID] | None = Field(default=None, max_length=20, description='Attached Rate Cards, at most one per load size.')
     assigned_driver_id: UUID | None = None
-    discount: Discount = Field(default_factory=Discount)
     instructions: Text = ''
     email_updates: bool = True
     freight: CarrierProfile | None = Field(default=None, description='Freight desk carrier profile; omit to keep the saved one.')
+
+    @model_validator(mode='before')
+    @classmethod
+    def retired(cls, data):
+        # Rate cards and discounts were retired with local-delivery pricing (2026-12-31).
+        if isinstance(data, dict): data = {k: v for k, v in data.items() if k not in ('rate_card_id', 'rate_card_ids', 'discount')}
+        return data
+
     @model_validator(mode='after')
     def business(self):
         if self.kind == 'BUSINESS' and not self.company_name: raise ValueError('Company name is required for Business')
@@ -592,18 +530,13 @@ class ItemInput(Input):
     fragile: bool = False
     dangerous_goods: bool = False
     description: Text = ''
-    package_type_id: UUID | None = Field(default=None, description='Company Package Type (Envelope, Parcel, Pallet, Oversized…). Describes the item; it does not change price.')
 
-
-class AccessorialSelection(Input):
-    id: UUID
-    quantity: Positive = Decimal('1')
-
-
-class Adjustment(Input):
-    amount: Decimal = Field(ge=-10000000, le=10000000, max_digits=16, decimal_places=2)
-    reason: Annotated[str, Field(min_length=3, max_length=500)]
-    taxable: bool = True
+    @model_validator(mode='before')
+    @classmethod
+    def retired(cls, data):
+        # Package types were retired with local-delivery pricing (2026-12-31).
+        if isinstance(data, dict): data = {k: v for k, v in data.items() if k != 'package_type_id'}
+        return data
 
 
 class LoadBroker(Input):
@@ -629,22 +562,64 @@ class PaperUpdate(Version):
     received: StrictBool
 
 
+class LoadPaperInput(Version):
+    """A load's rate con, BOL or POD file; uploading marks the paper received and replaces an earlier file of that kind."""
+    paper: PaperKind
+    file_name: str = Field(min_length=1, max_length=200)
+    media_type: Literal['application/pdf', 'image/png', 'image/jpeg']
+    content_base64: str = Field(min_length=8, max_length=7_000_000)
+    @model_validator(mode='after')
+    def file(self):
+        try: content = base64.b64decode(self.content_base64, validate=True)
+        except ValueError: raise ValueError('The file could not be read. Upload it again.')
+        if len(content) > 5_000_000: raise ValueError('Files can be at most 5 MB.')
+        if not content.startswith(DOCUMENT_TYPES[self.media_type]): raise ValueError('Upload a PDF, JPG or PNG file.')
+        return self
+
+
+class LoadPaperView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    kind: PaperKind
+    file_name: str
+    media_type: str
+    size: int
+    created_at: datetime
+
+
+class CarrierInvoiceView(BaseModel):
+    """The carrier's invoice to the broker, or to its factoring company, for one delivered load, and whether it went out."""
+    number: str
+    amount: Decimal
+    broker_load: str
+    bill_to: str
+    factoring_company: str | None = None
+    send_to: str
+    cc: str
+    attached: list[PaperKind]
+    # Why it cannot be sent yet; None when it is ready.
+    blocker: str | None = None
+    status: Literal['NOT_READY', 'READY', 'QUEUED', 'SENT', 'FAILED']
+    sent_at: datetime | None = None
+    error: str | None = None
+    automatic: bool
+
+
+RETIRED_BOOKING = ('rate_card_id', 'service_id', 'accessorials', 'adjustments')
+
+
 class Booking(Input):
     shipper_id: UUID | None = None
     billing_shipper_id: UUID | None = None
-    rate_card_id: UUID | None = None
     # Older bookings have no load size; the API suggests one when it is omitted.
     load_size: LoadSize | None = None
-    service_id: UUID | None = None
     vehicle_type_id: UUID | None = None
     preferred_driver_id: UUID | None = None
     scheduled_at: AwareDatetime
     stops: list[StopInput] = Field(min_length=2, max_length=50)
     items: list[ItemInput] = Field(min_length=1, max_length=200)
-    accessorials: list[AccessorialSelection] = Field(default_factory=list, max_length=50)
     distance_km: Money | None = None
     estimated_minutes: int | None = Field(default=None, ge=1, le=10080)
-    adjustments: list[Adjustment] = Field(default_factory=list, max_length=20)
     internal_notes: Text = ''
     imported_total: Money | None = None
     imported_tax: Money | None = None
@@ -652,6 +627,14 @@ class Booking(Input):
     # Freight loads: the broker, and the papers recorded through POST /orders/{id}/papers.
     broker: LoadBroker | None = None
     papers: LoadPapers = Field(default_factory=LoadPapers)
+
+    @model_validator(mode='before')
+    @classmethod
+    def retired(cls, data):
+        # Rate cards, service levels, accessorials and price adjustments were retired with local-delivery pricing (2026-12-31).
+        if isinstance(data, dict): data = {k: v for k, v in data.items() if k not in RETIRED_BOOKING}
+        return data
+
     @model_validator(mode='after')
     def freight(self):
         """A freight load is priced at the rate agreed with the broker, against the broker's own load number."""
@@ -672,16 +655,14 @@ class Booking(Input):
             if item.delivery_id not in stops or stops[item.delivery_id].kind != 'DROPOFF': raise ValueError('Invalid item delivery link')
             used.update([item.pickup_id, item.delivery_id])
         if used != set(stops): raise ValueError('Every stop must be linked to cargo')
-        if len({a.id for a in self.accessorials}) != len(self.accessorials): raise ValueError('Duplicate Accessorial')
         return self
 
     @model_validator(mode='after')
     def load_fields(self):
-        """FTL needs a vehicle type and no service level, package weights or sizes; LTL and Small parcel need all of them."""
+        """FTL needs equipment and no package weights or sizes; LTL and Small parcel need weights and sizes."""
         if self.load_size == 'FTL':
-            if self.vehicle_type_id is None: raise ValueError('Choose a vehicle type for a full truckload')
+            if self.vehicle_type_id is None: raise ValueError('Choose the equipment for a full truckload')
             return self
-        if self.service_id is None: raise ValueError('Choose a service level')
         if any(i.weight_kg is None for i in self.items): raise ValueError('Enter the weight of every package')
         if any(None in (i.length_cm, i.width_cm, i.height_cm) for i in self.items): raise ValueError('Enter length, width and height for every package')
         return self
@@ -828,13 +809,7 @@ class CatalogView(RecordView):
     code: str
     active: bool
     data: CatalogData
-
-
-class RateView(RecordView):
-    code: str
-    active: bool
-    is_default: bool
-    data: RateData
+    platform: bool = Field(default=False, description='On the platform equipment list. Only these are offered for new trucks and loads; others are older company types kept for the trucks that use them.')
 
 
 class ChargeLine(BaseModel):
@@ -864,11 +839,6 @@ class ExtraTimeView(BaseModel):
     minutes_free: int
     amount: Decimal
     stops: list[ExtraTimeStop]
-
-
-class ExtraTimeDecision(Version):
-    stop_id: UUID
-    charge: StrictBool
 
 
 class PriceView(BaseModel):
@@ -941,14 +911,8 @@ class ShipperView(RecordView):
     email: str
     phone: str
     warehouse: Address | None = None
-    rate_card_id: UUID | None
-    rate_card_name: str | None = None
-    rate_card_ids: list[UUID] = Field(default_factory=list)
-    rate_card_names: list[str] = Field(default_factory=list)
-    rate_card_load_sizes: list[LoadSize] = Field(default_factory=list, description='Load size of each attached card, in the same order; the first is the default card\'s, which new Orders start with.')
     assigned_driver_id: UUID | None = None
     assigned_driver_name: str | None = None
-    discount: Discount
     instructions: str
     email_updates: bool = True
     freight: CarrierProfile = Field(default_factory=CarrierProfile)
@@ -1041,11 +1005,6 @@ class AssignmentView(BaseModel):
     order_id: UUID
     order_version: int
     route: RouteView
-
-
-class QuoteView(RecordView):
-    facts: Booking
-    pricing: PriceView
 
 
 class IssueView(RecordView):
@@ -1409,19 +1368,14 @@ class BookingPreferences(BaseModel):
     weight_unit: Literal['lb', 'kg']
     dimension_unit: Literal['in', 'cm']
     distance_unit: Literal['km', 'mi']
-    # Company tax and fuel terms that apply to the booking actor's own Orders; the API still prices every Order.
+    # Company tax terms; the API prices every Order.
     gst_enabled: bool
     gst_percent: Percent
     provincial_enabled: bool
     provincial_percent: Percent
-    fuel_enabled: bool
-    fuel_percent: Percent
     # Shippers book pickups only inside these hours.
     work_hours: list[WorkDay]
     holidays: list[Holiday]
-    default_service_id: UUID | None = None
-    # Prefills new packages (Small parcel, and LTL when the company has no Pallet type).
-    default_package_type_id: UUID | None = None
     # Freight: the fee the signed-in carrier pays (its own, else the company standard); null for dispatchers and when unset.
     dispatch_fee_percent: Decimal | None = None
 
@@ -1457,6 +1411,9 @@ class FeeInvoiceView(BaseModel):
     sent_at: datetime | None = None
     due_on: date | None = None
     paid_at: datetime | None = None
+    # The email to the carrier: None for drafts and invoices stored before fee invoices were emailed (0090).
+    email_status: Literal['QUEUED', 'SENT', 'FAILED'] | None = None
+    email_error: str | None = None
 
 
 class FeeInvoiceCreate(Input):

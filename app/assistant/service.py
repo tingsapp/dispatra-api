@@ -50,7 +50,7 @@ def simple_inventory(message):
         status = (filtered or count_filtered).group(1)
         return 'ORDER', bool(count_filtered), [statuses[status]], status
     # Quotes and issues stay with the model: its context has their shipper, route and open/resolved detail.
-    names = r'orders|drivers|vehicles|shippers|services|accessorials|vehicle types|package types|rate cards'
+    names = r'orders|drivers|vehicles|shippers|vehicle types|equipment'
     match = re.fullmatch(rf'(list|show(?: me)?)(?: all| the| my)? ({names})', value)
     count = False
     if not match:
@@ -59,8 +59,7 @@ def simple_inventory(message):
     if not match: return None
     noun = match.group(1 if count else 2)
     kinds = {'orders': 'ORDER', 'drivers': 'DRIVER', 'vehicles': 'VEHICLE', 'shippers': 'SHIPPER',
-        'services': 'SERVICE', 'accessorials': 'ACCESSORIAL', 'vehicle types': 'VEHICLE_TYPE',
-        'package types': 'PACKAGE_TYPE', 'rate cards': 'RATE_CARD'}
+        'vehicle types': 'VEHICLE_TYPE', 'equipment': 'VEHICLE_TYPE'}
     return kinds[noun], count, [], ''
 
 
@@ -82,8 +81,7 @@ def direct_lookup(message):
         order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
 
 
-CATALOG_LISTS = {'SERVICE': 'services', 'ACCESSORIAL': 'accessorials', 'VEHICLE_TYPE': 'vehicle_types',
-    'PACKAGE_TYPE': 'package_types', 'RATE_CARD': 'rate_cards'}
+CATALOG_LISTS = {'VEHICLE_TYPE': 'vehicle_types'}
 
 
 def catalog_line(item):
@@ -96,7 +94,7 @@ def catalog_line(item):
 def other_inventory(db, org, kind, count_only):
     """The whole active catalog list with the same details the answer model was given, so nothing is lost."""
     from . import knowledge
-    items = knowledge.catalog_and_rates(db, org).get(CATALOG_LISTS[kind], [])
+    items = knowledge.equipment(db, org).get(CATALOG_LISTS[kind], [])
     return len(items), [] if count_only else [catalog_line(item) for item in items]
 
 
@@ -111,7 +109,7 @@ def compact_context(snapshot, plan, question):
     if direct_lookup(question) is None: return snapshot
     if not plan.query.strip() or len(plan.kinds) != 1: return snapshot
     if plan.kinds[0] not in {'ORDER', 'DRIVER', 'VEHICLE', 'SHIPPER'}: return snapshot
-    if re.search(r'\b(rate|price|pricing|quote|service|accessorial|package|setting|tax|fuel|integration|connector|mailbox|message|chat|inbox|notification)\b', question, re.I):
+    if re.search(r'\b(rate|price|pricing|equipment|setting|tax|integration|connector|mailbox|message|chat|inbox|notification)\b', question, re.I):
         return snapshot
     keep = {'today', 'schedule', 'auto_dispatch', 'agents_health', 'fleet_summary',
         'needs_attention', 'selected_on_monitor', 'order_diagnosis', 'dispatch_candidates',
@@ -215,7 +213,7 @@ def _ask_chat(db, actor, question):
                 provider.mark_route('planned_handoff')
                 progress.step('Workspace form identified.', 95, actor.organization_id)
                 destination = ('integrations' if plan.entity in {'TMS', 'MAILBOX', 'CONNECTOR'} else
-                    'settings' if plan.entity in {'SETTINGS', 'SERVICE', 'ACCESSORIAL', 'VEHICLE_TYPE', 'PACKAGE_TYPE', 'RATE_CARD'} else 'orders')
+                    'settings' if plan.entity in {'SETTINGS', 'VEHICLE_TYPE'} else 'orders')
                 return handoff(destination)
             kwargs = {**({'context': ui_context} if ui_context else {}), **({'history': question.history} if question.history else {})}
             prepared = changes.prepare(db, actor, plan, **kwargs) if kwargs else changes.prepare(db, actor, plan)

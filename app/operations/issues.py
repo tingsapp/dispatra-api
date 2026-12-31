@@ -7,7 +7,6 @@ from .models import Evidence, Issue, Order, OrderStop, Route, RouteStop
 from . import stop_reasons
 from .common import record, version, changed, command, dump
 from .schemas import IssueResolve
-from .pricing import apply_extra_time
 
 
 def report(db, actor, identity, data, key, *, monitor_incident_id=None):
@@ -58,9 +57,8 @@ def resolve(db, actor, identity, data, key):
 
 
 def complete(db, actor, order, at):
-    """Complete an Order: price its Extra time and resolve every report still open on it. Reports never hold completion;
+    """Complete an Order and resolve every report still open on it. Reports never hold completion;
     whoever completes is asked first to make sure they are handled."""
-    apply_extra_time(db, actor, order)
     order.status, order.completed_at = 'COMPLETED', at
     changed(db, actor, order, 'order.completed')
     # A failed delivery's reports stay open: dispatch still has to arrange the cargo's re-delivery or return.

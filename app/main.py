@@ -16,7 +16,6 @@ app = FastAPI(title='Dispatra API', version='0.2.0', responses={
 })
 origins = {origin.strip() for origin in os.environ.get('WEB_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000').split(',') if origin.strip()}
 origins.add('https://dispatra.vercel.app')
-TMS_WEBHOOK = re.compile(r'^/api/v1/companies/[a-z0-9-]{1,63}/integrations/tms/events$')
 # Unauthenticated native app calls: driver sign-in and forgotten-password reset (no session or bearer exists yet).
 NATIVE_PUBLIC = {'/api/v1/auth/driver/login', '/api/v1/auth/password/reset/request',
                  '/api/v1/auth/password/reset/resend', '/api/v1/auth/password/reset/confirm'}
@@ -35,12 +34,8 @@ async def boundary(request: Request, call_next):
     # Carrier documents: a 5 MB file is about 6.7 MB as base64.
     body_limit = 7_200_000 if request.method == 'POST' and request.url.path.endswith('/documents') and '/shippers/' in request.url.path \
         else 3_000_000 if request.url.path.endswith('/evidence') else 524288 if logo_profile else 262144
-    # A TMS webhook authenticates with an HMAC signature of the body, never a session, so browser checks do not apply.
-    tms_webhook = request.method == 'POST' and TMS_WEBHOOK.match(request.url.path) is not None
-    # API keys are sent explicitly by servers and never attached by browsers, so they carry no CSRF risk.
     stripe_webhook = request.method == 'POST' and request.url.path == '/api/v1/billing/stripe/webhook'
-    api_key = not request.cookies.get('dispatra_session') and request.headers.get('authorization', '').startswith('Bearer dsp_')
-    native_request = not request.url.path.startswith(('/api/v1/auth/signup', '/api/v1/auth/verification')) and (tms_webhook or stripe_webhook or api_key or (not request.headers.get('origin') and not request.cookies.get('dispatra_session')
+    native_request = not request.url.path.startswith(('/api/v1/auth/signup', '/api/v1/auth/verification')) and (stripe_webhook or (not request.headers.get('origin') and not request.cookies.get('dispatra_session')
         and request.headers.get('x-requested-with') == 'Dispatra'
         and (request.url.path in NATIVE_PUBLIC
              or request.headers.get('authorization', '').startswith('Bearer dm_'))))
@@ -123,6 +118,8 @@ for operational_router in [directory_router, orders_router, driver_router, repor
 
 from .platform.routes import router as platform_router
 app.include_router(platform_router)
+from .platform.equipment import router as equipment_router
+app.include_router(equipment_router)
 from .platform.billing import router as billing_router, public_router as subscription_router
 app.include_router(billing_router)
 app.include_router(subscription_router)
@@ -149,9 +146,6 @@ from .chat.admin_routes import router as admin_chat_router
 app.include_router(admin_chat_router)
 from .push.routes import router as push_router
 app.include_router(push_router)
-from .integrations.routes import api_keys as api_key_router, receiver as tms_receiver, router as integrations_router, webhooks as webhook_router
-for integration_router in [integrations_router, tms_receiver, webhook_router, api_key_router]:
-    app.include_router(integration_router)
 
 from .order_watch.routes import owner_router as order_watch_owner, company_router as order_watch_company
 app.include_router(order_watch_owner)
@@ -159,10 +153,6 @@ app.include_router(order_watch_company)
 
 from .connectors.routes import router as connectors_router
 app.include_router(connectors_router)
-from .connectors.admin_routes import router as connector_admin_router
-app.include_router(connector_admin_router)
-from .connectors.privacy import CallbackPrivacyMiddleware
-app.add_middleware(CallbackPrivacyMiddleware)
 
 from .assistant.routes import router as assistant_router
 app.include_router(assistant_router)

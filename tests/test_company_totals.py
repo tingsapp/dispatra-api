@@ -27,14 +27,13 @@ def records(client):
     with Session(owner_engine) as db, db.begin():
         for organization, size in zip(organizations, (3, 1)):
             org_id = UUID(organization['id'])
-            service = db.scalar(select(Catalog.id).where(Catalog.organization_id == org_id, Catalog.kind == 'SERVICE'))
             shippers = [Shipper(organization_id=org_id, number=f'S-{i}', name=f'Shipper {i}',
                 status='INACTIVE' if i else 'ACTIVE', archived_at=now() if i else None) for i in range(size)]
             db.add_all(shippers); db.flush()
             db.add_all([Driver(organization_id=org_id, number=f'D-{i}', name=f'Driver {i}', email=f'driver{i}@example.com',
                 phone='', address={}, service_city='', data={}, active=False, archived_at=now()) for i in range(size)])
             db.add_all([Order(organization_id=org_id, number=f'O-{i}', shipper_id=shippers[0].id,
-                billing_shipper_id=shippers[0].id, service_id=service, source='MANUAL',
+                billing_shipper_id=shippers[0].id, service_id=None, source='MANUAL',
                 status='CANCELLED' if i else 'COMPLETED', scheduled_at=now(), facts={}, booking={}, pricing={}) for i in range(size)])
     return organizations
 

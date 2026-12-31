@@ -1,10 +1,6 @@
-"""Dispatch geography: distances, directions and dispatch zones. Zones come from Zone Rate Cards whatever the Order's
-pricing method, so distance, fixed and hourly Orders are dispatched by zone too."""
+"""Dispatch geography: distances, directions and soft area cells. Pricing zones were retired with local-delivery
+rate cards (2026-12-31)."""
 import math
-from sqlalchemy import select
-from app.operations.models import RateCard
-from app.operations.pricing import matching_zones
-from app.operations.schemas import RateData
 
 
 def km(a, b):
@@ -75,27 +71,10 @@ def alignment(driver_bearing, order, here):
     return 'SAME' if angle <= 45 and not behind else 'SIDEWAYS'
 
 
-def zone_card(order, company=None):
-    """The zones an Order is dispatched by: the company's current dispatch zones (`company`), so postal codes added to a
-    zone count for Orders priced before; without them, the Order's frozen Zone Rate Card."""
-    if company is not None: return company
-    snapshot = ((order.pricing or {}).get('context') or {}).get('card')
-    return RateData.model_validate(snapshot) if snapshot and snapshot.get('method') == 'ZONE' else None
-
-
-def company_zones(db, organization_id):
-    """The company's dispatch zones: its default active Zone Rate Card, else the first active one by code; None without one."""
-    row = db.scalar(select(RateCard).where(RateCard.organization_id == organization_id, RateCard.active.is_(True),
-        RateCard.data['method'].astext == 'ZONE').order_by(RateCard.is_default.desc(), RateCard.code).limit(1))
-    return RateData.model_validate(row.data) if row else None
-
-
-def near(address, points, card=None):
-    """Within NEAR_KM of any point, or in the same pricing zone as one; None when there is nothing to compare with."""
+def near(address, points):
+    """Within NEAR_KM of any point; None when there is nothing to compare with."""
     if not points: return None
-    ids = (lambda a: matching_zones(card, (a or {}).get('postal_code'))) if card else None
-    here = ids(address) if ids else set()
-    return any(km(address, p) <= NEAR_KM or (len(here) == 1 and ids(p) == here) for p in points)
+    return any(km(address, p) <= NEAR_KM for p in points)
 
 
 def zone(address):
@@ -111,40 +90,3 @@ def zones(order):
 
 def delivery_zone(order):
     return next((zone(s['address']) for s in order.facts['stops'] if s['kind']=='DROPOFF'), None)
-
-
-def zone_id(card, address):
-    """The one card zone holding `address` by postal code, or None (no card, no match, or an ambiguous one)."""
-    ids = matching_zones(card, (address or {}).get('postal_code')) if card else set()
-    return next(iter(ids)) if len(ids) == 1 else None
-
-
-# Zone fit of a driver for an Order, best first. A RETURN_LOAD driver delivers in the Order's pickup zone and the Order
-# drops off in the zone the vehicle parks in, so the driver does not come back empty.
-ZONE_FITS = ('RETURN_LOAD', 'BOTH', 'ONE', 'NONE')
-
-
-def zone_fit(card, order, parking, position, route_stops):
-    """(fit, pickup zone name, drop-off zone names) of one driver; the Order's zones are its first pickup and every
-    drop-off, and the fit is None when the Order has no zone.
-
-    A driver with a Route keeps it to the zones it already delivers in: RETURN_LOAD as above; BOTH when the Route
-    delivers in every drop-off zone and the pickup is in one of the driver's zones (where the vehicle parks, where the
-    driver is, the Route's remaining stops); ONE when only the drop-off zones match; NONE when the Route delivers
-    elsewhere, so a free driver comes first and one Route never collects every zone. A free driver's zones are where the
-    vehicle parks and where the driver is: BOTH, ONE (the pickup or a drop-off) or NONE."""
-    names = {z.id: z.name for z in card.zones} if card else {}
-    pickup = zone_id(card, first_pickup(order))
-    drops = {z for s in order.facts['stops'] if s['kind'] == 'DROPOFF' and (z := zone_id(card, s['address']))}
-    if pickup is None and not drops: return None, None, []
-    home = zone_id(card, parking)
-    mine = ({home, zone_id(card, position)} | {zone_id(card, s['address']) for s in route_stops}) - {None}
-    delivering = {zone_id(card, s['address']) for s in route_stops if s['kind'] == 'DROPOFF'} - {None}
-    if route_stops:
-        if pickup in delivering and home and drops == {home}: fit = 'RETURN_LOAD'
-        elif drops and drops <= delivering: fit = 'BOTH' if pickup in mine else 'ONE'
-        else: fit = 'NONE'
-    elif pickup in mine and drops and drops <= mine: fit = 'BOTH'
-    elif pickup in mine or drops & mine: fit = 'ONE'
-    else: fit = 'NONE'
-    return fit, names.get(pickup), sorted(names[z] for z in drops)

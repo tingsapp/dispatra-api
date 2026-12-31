@@ -37,7 +37,6 @@ class OrganizationCreate(Input):
     name: Name
     phone: CompanyPhone = ''
     address: CompanyAddress = ''
-    tms_workspace: StrictBool = False
     admin_login: LoginID
     admin_display_name: Annotated[str, Field(max_length=160)] = ''
     password: Password
@@ -55,7 +54,6 @@ class TrialSignup(Input):
     email: EmailStr
     phone: CompanyPhone = ''
     address: CompanyAddress = ''
-    tms_workspace: StrictBool = False
     password: Password
 
     @field_validator('slug')
@@ -167,7 +165,6 @@ class AccountView(BaseModel):
     display_name: str = ''
     role: Literal['ADMIN','DISPATCHER','SHIPPER','DRIVER']
     organization: OrganizationView | None
-    tms_workspace: bool = False
     driver_id: UUID | None = None
     shipper_id: UUID | None = None
 

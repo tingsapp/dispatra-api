@@ -82,7 +82,6 @@ def validate_candidate(db, actor, orders, driver, vehicle):
         if assigned and assigned['id'] != str(driver.id):
             raise HTTPException(409, 'This Order requires the shipper’s assigned driver: ' + assigned['name'] + '.')
         if order.pricing.get('status') != 'PRICED': raise HTTPException(409, 'Order needs pricing review before assignment.')
-        if order.status == 'NEW' and datetime.fromisoformat(order.pricing['expires_at']) < now(): raise HTTPException(409, 'Order quote has expired; reprice it before assignment.')
         if any(i['dangerous_goods'] for i in order.facts['items']) and 'DG' not in driver.data['qualifications']:
             raise HTTPException(409, 'Driver requires a verified DG qualification.')
         size = order.facts.get('load_size')

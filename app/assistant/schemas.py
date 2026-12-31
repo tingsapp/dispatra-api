@@ -7,10 +7,10 @@ from app.operations.schemas import OrderUpdate
 Kind = Literal['ORDER', 'DRIVER', 'VEHICLE', 'SHIPPER']
 Status = Literal['NEW', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']
 # Company records chat may change; `records.OPERATIONS` lists the allowed entity/operation pairs.
-Entity = Literal['NONE', 'ORDER', 'SHIPPER', 'DRIVER', 'VEHICLE', 'MESSAGE', 'ISSUE', 'INCIDENT', 'SERVICE', 'ACCESSORIAL', 'VEHICLE_TYPE', 'PACKAGE_TYPE',
-    'RATE_CARD', 'SETTINGS', 'NOTIFICATION', 'ALERT', 'REQUEST', 'QUOTE', 'TMS', 'MAILBOX', 'CONNECTOR']
-Operation = Literal['NONE', 'CREATE', 'UPDATE', 'DELETE', 'CANCEL', 'COMPLETE', 'UNASSIGN', 'EXTRA_TIME', 'ACKNOWLEDGE', 'RESOLVE', 'RESOLVE_ALL', 'READ_ALL',
-    'DELETE_ALL', 'CLEAR_ALL', 'DISCARD', 'DISCARD_ALL', 'RETRY', 'LINK_SHIPPER', 'CREATE_ORDER', 'REQUEST_DETAILS', 'SEND', 'RESET_PASSWORD', 'SYNC',
+Entity = Literal['NONE', 'ORDER', 'SHIPPER', 'DRIVER', 'VEHICLE', 'MESSAGE', 'ISSUE', 'INCIDENT', 'VEHICLE_TYPE',
+    'SETTINGS', 'NOTIFICATION', 'ALERT', 'MAILBOX', 'CONNECTOR']
+Operation = Literal['NONE', 'CREATE', 'UPDATE', 'DELETE', 'CANCEL', 'COMPLETE', 'UNASSIGN', 'ACKNOWLEDGE', 'RESOLVE', 'RESOLVE_ALL', 'READ_ALL',
+    'DELETE_ALL', 'CLEAR_ALL', 'SEND', 'RESET_PASSWORD', 'SYNC',
     'DISCONNECT', 'RESTORE']
 
 
@@ -89,18 +89,6 @@ class AlertClear(BaseModel):
     @model_validator(mode='after')
     def not_empty(self):
         if not self.hide and not self.issues: raise ValueError('Nothing to clear.')
-        return self
-
-
-class RequestBatch(BaseModel):
-    """Incoming requests to discard: e-mails with their versions and TMS orders waiting for review."""
-    model_config = ConfigDict(extra='forbid')
-    emails: list[IssueRef] = Field(default_factory=list, max_length=200)
-    tms: list[UUID] = Field(default_factory=list, max_length=200)
-
-    @model_validator(mode='after')
-    def not_empty(self):
-        if not self.tms and not self.emails: raise ValueError('Nothing to discard.')
         return self
 
 

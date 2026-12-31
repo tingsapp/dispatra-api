@@ -51,13 +51,10 @@ class DirectionTests(unittest.TestCase):
         self.assertEqual(alignment(0, order(SOUTH, NORTH), MIDDLE), 'SIDEWAYS')
         self.assertIsNone(alignment(None, order(SOUTH, NORTH), SOUTH))
 
-    def test_near_by_distance_or_zone(self):
+    def test_near_by_distance(self):
         self.assertTrue(near(SOUTH, [MIDDLE, {'latitude': 49.21, 'longitude': -123.10}]))
         self.assertFalse(near(SOUTH, [NORTH]))
         self.assertIsNone(near(SOUTH, []))
-        with patch.object(geography, 'matching_zones', side_effect=lambda card, postal: {'Z1'} if postal in ('A', 'B') else set()):
-            self.assertTrue(near({**SOUTH, 'postal_code': 'A'}, [{**NORTH, 'postal_code': 'B'}], card=object()))
-            self.assertFalse(near({**SOUTH, 'postal_code': 'A'}, [{**NORTH, 'postal_code': 'C'}], card=object()))
 
 
 class DirectionTierTests(unittest.TestCase):
@@ -94,11 +91,6 @@ class DirectionTierTests(unittest.TestCase):
         lane = corridor([order(SOUTH, NORTH)])
         self.assertEqual(alignment(lane[0], order(SOUTH, MIDDLE), lane[1]), 'SAME')
         self.assertEqual(alignment(lane[0], order(SOUTH, MIDDLE), NORTH), 'SIDEWAYS')
-
-    def test_zone_fit_still_comes_before_direction(self):
-        away = candidate('away', 5, heading_match='SAME', on_the_way=True, zone_fit='ONE', route_orders=1)
-        home = candidate('home', 30, heading_match='OPPOSITE', zone_fit='BOTH', route_orders=1)
-        self.assertEqual(ordered([away, home])[0]['driver_id'], 'home')
 
     def test_reason_lines(self):
         trip = order(SOUTH, NORTH)

@@ -10,15 +10,22 @@ from uuid import UUID
 from pydantic import ValidationError
 from app import regions
 from app.intake import geocode
-from app.intake.booking import moment
 from . import provider, records
 from .schemas import DraftedRecord
 
+
+DAY = re.compile(r'\s*\d{4}-\d{2}-\d{2}\s*')
+
+
+def moment(value, zone):
+    """A date and time; a bare date is no time (never midnight)."""
+    if not value or DAY.fullmatch(value): return None
+    try: parsed = datetime.fromisoformat(value)
+    except ValueError: return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)).isoformat()
+
 REFERENCES = {'shipper_id': 'SHIPPER', 'billing_shipper_id': 'SHIPPER', 'assigned_driver_id': 'DRIVER', 'preferred_driver_id': 'DRIVER',
-    'vehicle_id': 'VEHICLE', 'rate_card_id': 'RATE_CARD', 'service_id': 'SERVICE', 'default_service_id': 'SERVICE',
-    'vehicle_type_id': 'VEHICLE_TYPE', 'type_id': 'VEHICLE_TYPE', 'package_type_id': 'PACKAGE_TYPE', 'default_package_type_id': 'PACKAGE_TYPE'}
-# Lists of references, such as a Shipper's ordered Rate Cards.
-LISTS = {'rate_card_ids': 'RATE_CARD'}
+    'vehicle_id': 'VEHICLE', 'vehicle_type_id': 'VEHICLE_TYPE', 'type_id': 'VEHICLE_TYPE'}
 ADDRESSES = {'warehouse', 'address', 'parking_address'}
 MOMENTS = {'scheduled_at', 'window_start', 'window_end', 'unavailable_from', 'unavailable_until'}
 HIDDEN = {'id', 'version', 'pickup_id', 'delivery_id', 'latitude', 'longitude', 'logo_url', 'avatar_url', 'country'}
@@ -35,9 +42,7 @@ class Incomplete(Exception):
 
 
 def reference(path, key):
-    """Entity a field points to, if any. Accessorial selections are `{'id': ...}` entries under `accessorials`."""
-    if key == 'id' and len(path) >= 3 and path[-3] == 'accessorials': return 'ACCESSORIAL'
-    if isinstance(key, int) and len(path) >= 2 and path[-2] in LISTS: return LISTS[path[-2]]
+    """Entity a field points to, if any."""
     return REFERENCES.get(key)
 
 
@@ -154,7 +159,7 @@ def explain(error):
 
 
 def title(key):
-    """`type_id` → 'Type', `rate_card_ids` → 'Rate cards', `payload_kg` → 'Payload (kg)'."""
+    """`type_id` → 'Type', `payload_kg` → 'Payload (kg)'."""
     words = str(key).split('_')
     if len(words) > 1 and words[-1] == 'id': words = words[:-1]
     if len(words) > 1 and words[-1] == 'ids': words = words[:-2] + [words[-2] + 's']

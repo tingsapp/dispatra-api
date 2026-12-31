@@ -2,10 +2,12 @@
 from decimal import Decimal
 from uuid import uuid4
 
-from conftest import login, company, post
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from conftest import login, company, post, owner_engine
 from test_manual_operations import check, BASE
 from app.operations.schemas import CatalogData
-from app.operations.seeding import SEED
+from app.operations.seeding import SEED, seed_company
 
 
 def test_new_company_has_complete_outside_profiles_and_cargo_remains_separate(client):
@@ -34,7 +36,7 @@ def test_new_company_has_complete_outside_profiles_and_cargo_remains_separate(cl
         'version': cargo['version'], 'data': cargo['data'],
     }, headers={'Idempotency-Key': str(uuid4())}))
     assert saved['data']['road_profile'] == cargo['data']['road_profile']
-    assert all(r['data']['road_profile'] is None for r in rows if r['kind'] != 'VEHICLE_TYPE')
+    assert {r['kind'] for r in rows} == {'VEHICLE_TYPE'}
 
 
 def test_seed_retry_preserves_custom_profile_cargo_price_and_versions(client):
@@ -48,7 +50,10 @@ def test_seed_retry_preserves_custom_profile_cargo_price_and_versions(client):
         'version': row['version'], 'data': values,
     }, headers={'Idempotency-Key': str(uuid4())}))
     before = check(client.get(BASE+'/catalog'))
-    assert check(post(client, BASE+'/pricing/seed', {}))['created'] == 0
-    assert check(post(client, BASE+'/pricing/seed', {}))['created'] == 0
+    with Session(owner_engine) as db, db.begin():
+        from app.models import Organization, User
+        org = db.scalar(select(Organization).where(Organization.slug == 'acme'))
+        actor = db.scalar(select(User).where(User.organization_id == org.id, User.role == 'DISPATCHER'))
+        assert seed_company(db, actor, org)['created'] == 0 and seed_company(db, actor, org)['created'] == 0
     assert check(client.get(BASE+'/catalog')) == before
     assert next(r for r in before if r['id'] == saved['id']) == saved

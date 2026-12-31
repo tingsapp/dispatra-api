@@ -48,9 +48,8 @@ def update_company(db, actor, organization_id, data, key):
 def company_payload(data):
     # Preserve pre-contact request hashes on idempotent replays.
     payload = data.model_dump(mode='json')
-    for field in ('phone', 'address', 'settings_version', 'tms_workspace'):
+    for field in ('phone', 'address', 'settings_version'):
         if field not in data.model_fields_set: payload.pop(field, None)
-    if isinstance(data, OrganizationCreate) and payload.get('tms_workspace') is False: payload.pop('tms_workspace')
     return payload
 
 
@@ -58,8 +57,7 @@ def apply_company_details(db, actor, org, data):
     from app.operations.models import Settings
     settings = db.scalar(select(Settings).where(Settings.organization_id == org.id).with_for_update())
     contact = {field: getattr(data, field) for field in ('phone', 'address') if getattr(data, field) is not None}
-    plan_requested = 'tms_workspace' in data.model_fields_set
-    if contact or plan_requested:
+    if contact:
         if not settings: raise HTTPException(409, 'Company settings have not been initialized. Run the pricing seeder.')
         if data.settings_version is None: raise HTTPException(422, 'Company settings version is required when editing contact details or the plan.')
         expect(settings, data.settings_version, 'Company settings')
@@ -73,10 +71,6 @@ def apply_company_details(db, actor, org, data):
             current = settings.data.get('address')
             text = current.get('text', '') if isinstance(current, dict) else current or ''
             if text != contact['address']: changes['address'] = contact['address'] or None
-        if plan_requested and (settings.data.get('tms_workspace') is True) != data.tms_workspace:
-            from app.operations.tms_pricing import apply_workspace_rate
-            apply_workspace_rate(db, actor, settings, data.tms_workspace)
-            changes['tms_workspace'] = data.tms_workspace
         if changes:
             settings.data = {**settings.data, **changes}
             settings.version += 1

@@ -74,7 +74,7 @@ def resolve(db, action, entity_id):
     entity = {'customer': 'shipper', 'pricing': 'settings'}.get(kind, kind)
     model = {'order': m.Order, 'route': m.Route, 'stop': m.RouteStop, 'evidence': m.Evidence, 'issue': m.Issue,
         'email': m.EmailDelivery, 'duty': m.DutySession, 'driver': m.Driver, 'shipper': m.Shipper,
-        'vehicle': m.Vehicle, 'quote': m.Quote, 'rate': m.RateCard, 'catalog': m.Catalog, 'notification': Notification,
+        'vehicle': m.Vehicle, 'catalog': m.Catalog, 'notification': Notification,
         'intake': EmailIntake, 'mailbox': MailboxConnection, 'dispatch': DispatchDecision, 'message': Message,
         'watch': WatchQuestion if action=='watch.question_created' else WatchIncident}.get(entity)
     row = db.get(model, entity_id) if model else None

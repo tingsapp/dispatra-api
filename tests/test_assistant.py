@@ -130,7 +130,7 @@ def test_named_record_answer_omits_unrelated_catalog_but_keeps_it_for_pricing():
     plan = SearchPlan(include_records=True, query='ORD-1042', kinds=['ORDER'], order_statuses=[],
         action='NONE', order_number='', driver='', entity='NONE', operation='NONE', target='', request='')
     snapshot = {'order_diagnosis': {'status': 'NEW'}, 'config': {'rate_cards': ['large']},
-        'integrations': {'external_tms': True}, 'today': {'received': 1}}
+        'integrations': {'company_mailbox': {'configured': True}}, 'today': {'received': 1}}
     concise = compact_context(snapshot, plan, 'Where is order ORD-1042?')
     assert concise == {'order_diagnosis': {'status': 'NEW'}, 'today': {'received': 1}}
     assert compact_context(snapshot, plan, 'What is the price of ORD-1042?') == snapshot

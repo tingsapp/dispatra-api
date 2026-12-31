@@ -9,9 +9,10 @@ from app.operations import same_day
 from app.operations.dispatch import mergeable_route, plan_route, deadline_problem, direct_delay
 from app.operations.live_dispatch import fixes
 from app.operations.models import Driver, Order, Vehicle
-from .geography import km, movement, delivery_zone, alignment, corridor, trip_bearing, zone_card, company_zones, zone_fit, near
+from .geography import km, movement, delivery_zone, alignment, corridor, trip_bearing, near
 from .workload import measure
 from .policy import ordered
+from app.connectors import hos
 
 
 def position(db, actor, driver, vehicle):
@@ -26,7 +27,6 @@ def blocker(order, zone=None):
     """Order-level refusal before any driver is checked; `zone` (company time zone) also checks deadlines set before pickup."""
     if order.status != 'NEW': return 'Only unassigned Orders can be dispatched.'
     if order.pricing.get('status') != 'PRICED': return 'Order needs pricing review before assignment.'
-    if datetime.fromisoformat(order.pricing['expires_at']) < now(): return 'Order quote has expired; reprice it before assignment.'
     return deadline_problem(order, zone) if zone is not None else None
 
 
@@ -51,15 +51,6 @@ def way_fact(order, match, on_the_way, pickup_near, dropoff_near, routed=False):
     return 'Route of short trips; no direction yet' if routed else 'No route yet; any direction fits'
 
 
-def zone_fact(fit, pickup, drops):
-    """One line on how the driver's zones fit the Order's pickup and drop-off zones."""
-    trip = f'{pickup or "unzoned pickup"} → {", ".join(drops) or "unzoned drop-off"}'
-    return {'RETURN_LOAD': f'Return load: delivers in {pickup}, then takes this order home to {", ".join(drops)}',
-        'BOTH': f'Pickup and drop-off zones are the driver’s zones ({trip})',
-        'ONE': f'One of the order’s zones is the driver’s ({trip})',
-        'NONE': f'Works other zones than the order’s ({trip}); used when no zone driver fits'}[fit]
-
-
 def planned_start(order, route):
     """When the driver's Route would begin with this Order: an existing Route keeps its time (a planned one never earlier than
     now); a new one waits for the schedule."""
@@ -72,8 +63,9 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
     query = select(Driver).where(Driver.organization_id == actor.organization_id, Driver.active.is_(True), Driver.archived_at.is_(None))
     if driver_id: query = query.where(Driver.id == driver_id)
     drivers = db.scalars(query.order_by(Driver.number)).all()
-    card = zone_card(order, company_zones(db, actor.organization_id))
     candidates, excluded = [], []
+    try: eld = hos.clocks(db, actor.organization_id)
+    except Exception: eld = {}
     for driver in drivers:
         base = {'driver_id': str(driver.id), 'driver_name': driver.name, 'driver_number': driver.number}
         vehicle = db.scalar(select(Vehicle).where(Vehicle.organization_id == actor.organization_id,
@@ -122,10 +114,9 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
             ahead = [by_id[v['stop_id']] for v in (baseline or {}).get('stops', []) if v['stop_id'] in by_id]
             lane = corridor([o for o in on_route if o.status not in {'COMPLETED','CANCELLED'}])
             heading_match = alignment(lane[0], order, here if live else lane[1]) if lane else None
-            fit, pickup_zone, dropoff_zones = zone_fit(card, order, vehicle.data.get('parking_address'), here, ahead)
-            pickup_near = near(pickups[0]['address'], [here] + [s['address'] for s in ahead], card)
+            pickup_near = near(pickups[0]['address'], [here] + [s['address'] for s in ahead])
             route_drops = [s['address'] for s in ahead if s['kind'] == 'DROPOFF']
-            dropoff_near = any(near(s['address'], route_drops, card) for s in order.facts['stops'] if s['kind'] == 'DROPOFF') if route_drops else None
+            dropoff_near = any(near(s['address'], route_drops) for s in order.facts['stops'] if s['kind'] == 'DROPOFF') if route_drops else None
             on_the_way = heading_match == 'SAME' and bool(pickup_near) and dropoff_near is not False
             area = delivery_zone(order)
             same_area = bool(on_route and area in {delivery_zone(o) for o in on_route})
@@ -137,7 +128,6 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
             score = extra + extra_wait + (8 if on_route and not same_area else 0) + min(utilization*15,30) + (completed+active)*0.5 + (0 if exact else 2) - (1 if preferred else 0)
             facts = []
             if late: facts.append(f'Arrives about {round(late)} min late; used only when no driver arrives on time')
-            if fit: facts.append(zone_fact(fit, pickup_zone, dropoff_zones))
             if (order.booking or {}).get('assigned_driver'): facts.append('Shipper’s assigned driver')
             elif preferred: facts.append('Shipper requested this driver')
             wait_note = f', +{round(extra_wait)} min wait' if extra_wait >= 5 else ''
@@ -152,6 +142,10 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
                 'CROSSING':'Travelling across the pickup direction', 'STATIONARY':'Stationary; planned route used', 'UNKNOWN':'Direction unknown; planned route used'}[direction])
             elif source == 'PARKING': facts.append('Start estimated from parking address, not live GPS')
             if slack: facts.append(f'Delivery slack: {round(min(slack))} min')
+            unable, hos_fact, hos_penalty = hos.assess(eld.get(hos.key(driver.name)), deadhead, plan['travel_minutes'])
+            if unable: raise HTTPException(409, unable)
+            if hos_fact: facts.append(hos_fact)
+            score += hos_penalty
             candidates.append({**base, 'vehicle_id':str(vehicle.id), 'vehicle_name':vehicle.data.get('name') or vehicle.number,
                 'route_id':str(route.id) if route and route.id else None, 'route_version':getattr(route,'version',None),
                 'planned_at':start.isoformat(), 'first_arrival':visits[0]['planned_at'], 'score':round(score,2), 'reason':'', 'facts':facts,
@@ -160,7 +154,7 @@ def evaluate(db, actor, order, allocations=None, *, road=True, driver_id=None):
                     'exact_vehicle_type':exact, 'zone':area, 'zone_match':same_area, 'direction':direction,
                     'heading_match':heading_match, 'pickup_near':pickup_near, 'dropoff_near':dropoff_near, 'on_the_way':on_the_way,
                     'worked_minutes':worked, 'remaining_minutes':remaining, 'completed_orders':completed,
-                    'workload_ratio':utilization, 'zone_fit':fit, 'pickup_zone':pickup_zone, 'dropoff_zones':dropoff_zones, 'late_minutes':late,
+                    'workload_ratio':utilization, 'late_minutes':late,
                     'spread_tier':spread, 'live_insertion':live, 'road_verified':plan['is_road_eta']}})
         except HTTPException as error:
             excluded.append({**base,'reason':str(error.detail)})

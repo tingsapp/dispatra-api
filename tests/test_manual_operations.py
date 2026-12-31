@@ -21,9 +21,11 @@ def address(city='Vancouver', postal='V5Y 1V4', lat=49.26, lng=-123.11):
     return dict(text=f'123 Main Street, {city}, BC {postal}, Canada',city=city,province='BC',postal_code=postal,latitude=lat,longitude=lng)
 
 
-def booking(shipper, service, vehicle_type, rate=None):
+def booking(shipper, service=None, vehicle_type=None, rate=None):
+    """A load booking. `service` and `rate` are ignored: service levels and rate cards were retired (2026-12-31);
+    dispatchers price a load at the agreed broker rate (see `new_order`)."""
     pickup, delivery, item = [str(uuid4()) for _ in range(3)]
-    return dict(shipper_id=shipper,rate_card_id=rate,service_id=service,vehicle_type_id=vehicle_type,
+    return dict(shipper_id=shipper,vehicle_type_id=vehicle_type,
         scheduled_at=datetime.now(timezone.utc).isoformat(),
         stops=[dict(id=pickup,kind='PICKUP',address=address()),dict(id=delivery,kind='DROPOFF',address=address(lat=49.27))],
         items=[dict(id=item,pickup_id=pickup,delivery_id=delivery,quantity=1,weight_kg='10',length_cm='20',width_cm='20',height_cm='20')])
@@ -33,11 +35,9 @@ def booking(shipper, service, vehicle_type, rate=None):
 def setup(client):
     login(client); company(client); login(client,'dispatch','acme','dispatcher')
     catalog = check(client.get(BASE+'/catalog'))
-    rates = check(client.get(BASE+'/rate-cards'))
+    rates, service, fixed = [], None, None  # retired with local-delivery pricing (2026-12-31)
     type_id = next(c['id'] for c in catalog if c['code']=='veh_1_ton')
-    service = next(c['id'] for c in catalog if c['code']=='SAME_DAY')
-    fixed = next(c['id'] for c in rates if c['data']['method']=='FIXED')
-    shipper_body = dict(name='Alice Shipper',kind='BUSINESS',company_name='Fresh Test',email='alice@example.com',phone='6045550101',warehouse=address(),rate_card_id=fixed)
+    shipper_body = dict(name='Alice Shipper',kind='BUSINESS',company_name='Fresh Test',email='alice@example.com',phone='6045550101',warehouse=address())
     shipper = check(post(client,BASE+'/shippers',shipper_body),201)
     vehicle = check(post(client,BASE+'/vehicles',dict(name='Test Van',parking_address=address(),type_id=type_id,plate='TEST123',province='BC',payload_kg=1000,volume_m3=12,length_cm=300,width_cm=180,height_cm=180,pallet_capacity=2)),201)
     driver_body = dict(name='Dana Driver',email='dana@example.com',phone='6045550102',address=address(),vehicle_id=vehicle['id'])
@@ -49,8 +49,11 @@ def setup(client):
             fixed=fixed,shipper=shipper,shipper_body=shipper_body,vehicle=vehicle,driver=driver,driver_body=driver_body,duty=duty)
 
 
+RATE = '1200.00'
+
+
 def new_order(w, **updates):
-    body = booking(w['shipper']['id'],w['service'],w['type_id']);body.update(updates)
+    body = booking(w['shipper']['id'],w['service'],w['type_id']);body.update(imported_total=RATE,imported_tax='0',external_reference='BRK-1');body.update(updates)
     return check(post(w['client'],BASE+'/orders',body),201)
 
 
@@ -81,7 +84,7 @@ def finish(w, route):
 def test_manual_delivery_completion_and_immutable_pricing(setup):
     w=setup;client=w['client']
     order=new_order(w)
-    assert order['pricing']['total']=='128.18'
+    assert order['pricing']['total']==RATE
     route=assign(w,order)
     settings=check(client.get(BASE+'/settings')); settings['data']['gst_percent']='20'
     check(client.put(BASE+'/settings',json={'version':settings['version'],'data':settings['data']},headers={'Idempotency-Key':str(uuid4())}))
@@ -97,7 +100,7 @@ def test_manual_delivery_completion_and_immutable_pricing(setup):
     assert report['completed_orders']==1
     assert report['rows'][0]['shipper_name'] and report['rows'][0]['driver_name']
     assert report['rows'][0]['pod_verified'] is True
-    assert report['rows'][0]['service_name'] and report['rows'][0]['vehicle_unit']
+    assert report['rows'][0]['vehicle_unit']
     with owner_engine.connect() as db:
         assert db.scalar(text('select count(*) from email_deliveries'))==0
         assert db.scalar(text('select count(*) from pricing_revisions'))==0
@@ -123,98 +126,26 @@ def test_shipper_booking_and_role_isolation(setup):
     assert w['mobile'].get(BASE+'/orders').status_code==403
     assert w['mobile'].get(BASE+'/invoices').status_code==404
 
-
-def test_shipper_rate_cards_one_per_load_size(setup):
+def test_shipper_preferred_driver(setup):
     w=setup;client=w['client']
-    rates={r['data']['method']:r for r in w['rates'] if r['active']}
-    fixed,zone,hourly,distance=rates['FIXED'],rates['ZONE'],rates['HOURLY'],rates['BASE_PLUS_DISTANCE']
-    def sized(card,size):
-        body={'version':card['version'],'is_default':card['is_default'],'active':True,'data':{**card['data'],'load_size':size}}
-        return check(client.put(BASE+f'/rate-cards/{card["id"]}',json=body,headers={'Idempotency-Key':str(uuid4())}))
-    # Each card prices one load size; cards saved before the field are LTL.
-    assert zone['data']['load_size']=='LTL'
-    fixed,hourly=sized(fixed,'FTL'),sized(hourly,'SMALL_PARCEL')
-    put=lambda row,data: client.put(BASE+f'/shippers/{row["id"]}',json={'version':row['version'],'data':data},headers={'Idempotency-Key':str(uuid4())})
-    # The dispatcher's order is kept and duplicates collapse; two cards for one load size are refused.
-    body={**w['shipper_body'],'phone':'6045550197','email':'multi@example.com','rate_card_id':None,'rate_card_ids':[zone['id'],fixed['id'],zone['id']]}
-    multi=check(post(client,BASE+'/shippers',body),201)
-    assert multi['rate_card_ids']==[zone['id'],fixed['id']] and multi['rate_card_names']==[zone['data']['name'],fixed['data']['name']] and multi['rate_card_id']==zone['id']
-    assert multi['rate_card_load_sizes']==['LTL','FTL']
-    overlap=post(client,BASE+'/shippers',{**body,'email':'overlap@example.com','phone':'6045550193','rate_card_ids':[zone['id'],distance['id']]})
-    assert overlap.status_code==422 and 'one card per load size' in overlap.text
-    # Orders use the attached card for their load size; a size without one uses the Shipper's default (first) card.
-    ftl={**booking(multi['id'],None,w['type_id']),'load_size':'FTL'}
-    assert check(post(client,BASE+'/orders',ftl),201)['pricing']['rate_card_id']==fixed['id']
-    parcel=check(post(client,BASE+'/orders',{**booking(multi['id'],w['service'],None),'load_size':'SMALL_PARCEL'}),201)['pricing']
-    assert parcel.get('rate_card_id')==zone['id'] or 'Zone' in (parcel.get('review_reason') or '')
-    default=next(r for r in w['rates'] if r['is_default'])
-    data={k:v for k,v in body.items() if k!='rate_card_ids'}
-    # An older client resending the same first card keeps the list; choosing another card replaces it.
-    kept=check(put(multi,{**data,'rate_card_id':zone['id']}))
-    assert kept['rate_card_ids']==[zone['id'],fixed['id']]
-    single=check(put(kept,{**data,'rate_card_id':hourly['id']}))
-    assert single['rate_card_ids']==[hourly['id']]
-    emptied=check(put(single,{**data,'rate_card_ids':[]}))
-    assert emptied['rate_card_ids']==[default['id']]
-    attached=check(put(emptied,{**data,'rate_card_ids':[fixed['id'],hourly['id']],'rate_card_id':hourly['id']}))
-    assert attached['rate_card_ids']==[hourly['id'],fixed['id']] and attached['rate_card_id']==hourly['id']
-    assert put(attached,{**data,'rate_card_ids':[fixed['id']],'rate_card_id':hourly['id']}).status_code==422
-    assert put(attached,{**data,'rate_card_ids':[str(uuid4())]}).status_code==404
-    # A card attached in any position blocks archiving while the Shipper is active.
-    assert client.post(BASE+f'/rate-cards/{fixed["id"]}/archive',json={'version':fixed['version']},headers={'Idempotency-Key':str(uuid4())}).status_code==409
-    with TestClient(app,headers=HEADERS) as portal:
-        login(portal,'customer','acme','multi@example.com',multi['initial_password'])
-        profile=check(portal.get(BASE+'/shipper/profile'))
-        assert profile['rate_card_ids']==[hourly['id'],fixed['id']] and profile['rate_card_load_sizes']==['SMALL_PARCEL','FTL']
-        assert 'default_package_type_id' in check(portal.get(BASE+'/booking-preferences'))
-        assert check(post(portal,BASE+'/orders',{**booking(None,None,w['type_id']),'load_size':'FTL'}),201)['pricing']['rate_card_id']==fixed['id']
-    with owner_engine.connect() as db:
-        assert db.scalar(text('SELECT count(*) FROM shipper_rate_cards WHERE shipper_id=:s'),{'s':multi['id']})==2
-
-def test_shipper_preferred_driver_and_rate_card(setup):
-    w=setup;client=w['client']
-    default=next(r for r in w['rates'] if r['is_default'])
-    plain=check(post(client,BASE+'/shippers',{**w['shipper_body'], 'phone':'6045550198','email':'bob@example.com','rate_card_id':None}),201)
-    assert plain['rate_card_id']==default['id'] and plain['rate_card_name']==default['data']['name']
+    plain=check(post(client,BASE+'/shippers',{**w['shipper_body'], 'phone':'6045550198','email':'bob@example.com'}),201)
+    assert 'rate_card_id' not in plain and 'discount' not in plain
     with TestClient(app,headers=HEADERS) as portal:
         login(portal,'customer','acme',w['shipper']['email'],w['shipper']['initial_password'])
-        assert check(portal.get(BASE+'/shipper/profile'))['rate_card_name']==next(r for r in w['rates'] if r['id']==w['fixed'])['data']['name']
         prefs=check(portal.get(BASE+'/booking-preferences'))
-        assert prefs['gst_enabled'] is True and float(prefs['gst_percent'])==5 and prefs['fuel_enabled'] is True and 'provincial_percent' in prefs
+        assert prefs['gst_enabled'] is True and float(prefs['gst_percent'])==5 and 'fuel_enabled' not in prefs and 'provincial_percent' in prefs
         drivers=check(portal.get(BASE+'/booking-drivers'))
         assert {'id':w['driver']['id'],'name':'Dana Driver'} in drivers and all(set(d)=={'id','name'} for d in drivers)
         fresh=lambda **extra: {**booking(None,w['service'],w['type_id']),**extra}
         assert check(post(portal,BASE+'/orders',fresh()),201)['facts']['preferred_driver_id'] is None
         own=check(post(portal,BASE+'/orders',fresh(preferred_driver_id=w['driver']['id'])),201)
         assert own['facts']['preferred_driver_id']==w['driver']['id'] and own['status']=='NEW' and own['route_id'] is None
-        assert own['pricing']['rate_card_id']==w['fixed']
+        assert own['pricing']['status']=='NEEDS_ATTENTION'  # a carrier books without the agreed rate
         assert post(portal,BASE+'/orders',fresh(preferred_driver_id=str(uuid4()))).status_code==422
         assert portal.get(BASE+'/drivers').status_code==403
     # The preference is kept through dispatcher edits and never blocks assigning someone else.
     edited=check(client.put(BASE+f'/orders/{own["id"]}',json={'version':own['version'],'booking':own['facts']},headers={'Idempotency-Key':str(uuid4())}))
     assert edited['facts']['preferred_driver_id']==w['driver']['id']
-
-
-def test_seed_is_repeatable_and_preserves_changes(setup):
-    w=setup;client=w['client']
-    # A saved distance default must survive the new Zone to zone signup default.
-    default=next(r for r in w['rates'] if r['active'] and r['data']['method']=='BASE_PLUS_DISTANCE')
-    default['data']['base_fee']='123'
-    updated=check(client.put(BASE+'/rate-cards/'+default['id'],json={'version':default['version'],'is_default':True,'active':True,'data':default['data']},headers={'Idempotency-Key':str(uuid4())}))
-    assert check(post(client,BASE+'/pricing/seed',{}))['created']==0
-    rates=check(client.get(BASE+'/rate-cards'))
-    assert next(r for r in rates if r['id']==updated['id'])['data']['base_fee']=='123'
-    assert [r['id'] for r in rates if r['is_default']]==[updated['id']]
-    assert len(rates)==7
-    zone=next(r for r in rates if r['data']['method']=='ZONE')
-    assert zone['data']['weight_bands'][0]['prices']['zone_1']=='20'
-    assert Decimal(zone['data']['weight_bands'][0]['to_kg'])==Decimal('44.90564463')
-    vehicles={c['code']:c for c in check(client.get(BASE+'/catalog')) if c['kind']=='VEHICLE_TYPE'}
-    assert set(vehicles)=={'veh_1_ton','veh_2_ton','veh_3_ton','veh_5_ton','REFRIGERATED_VAN','REFRIGERATED_TRUCK','FLATBED_TRUCK','DRY_VAN_53FT','REFRIGERATED_TRAILER','FLATBED_TRAILER'}
-    assert vehicles['REFRIGERATED_VAN']['data']['equipment']==['REFRIGERATION'] and vehicles['FLATBED_TRAILER']['data']['equipment']==['OPEN_DECK']
-    assert vehicles['veh_3_ton']['data']['equipment']==['LIFTGATE'] and not vehicles['veh_5_ton']['active']
-    assert Decimal(vehicles['DRY_VAN_53FT']['data']['length_cm'])==Decimal('1600.2') and vehicles['DRY_VAN_53FT']['data']['pallet_capacity']==26
-
 
 def test_atomic_accounts_and_idempotency_do_not_store_passwords(setup):
     w=setup;client=w['client'];key=str(uuid4())
@@ -275,9 +206,9 @@ def test_load_size_rules(setup):
     full=check(post(client,BASE+'/orders',ftl),201)
     item=full['facts']['items'][0]
     assert float(item['weight_kg'])==float(bay['payload_kg'])
-    assert full['service_id'] is None and full['facts']['service_id'] is None and full['facts']['load_size']=='FTL'
+    assert full['service_id'] is None and 'service_id' not in full['facts'] and full['facts']['load_size']=='FTL'
     assert [float(item[k]) for k in ('length_cm','width_cm','height_cm')]==[float(bay[k]) for k in ('length_cm','width_cm','height_cm')]
-    assert full['pricing']['status']=='PRICED' and not any(l['group']=='SERVICE' for l in full['pricing']['lines'])
+    assert full['pricing']['status']=='PRICED' and [l['group'] for l in full['pricing']['lines']]==['FREIGHT']
     # The full truckload cannot share a Route with another Order.
     route=assign(w,parcel)
     shared=post(client,BASE+f'/orders/{full["id"]}/assign',dict(version=full['version'],driver_id=w['driver']['id'],vehicle_id=w['vehicle']['id'],
@@ -383,24 +314,6 @@ def test_pod_precedence_and_offline_retry(setup):
     assert post(w['mobile'],BASE+f'/driver/routes/{route["id"]}/stops/{last["id"]}/complete',payload).status_code==409
     assert post(w['client'],BASE+f'/orders/{order["id"]}/invoice',{'version':3}).status_code==404
 
-
-def test_duty_boundary_and_quote_review(setup):
-    w=setup;mobile=w['mobile'];duty=w['duty']
-    before=datetime.now(timezone.utc)
-    check(post(mobile,BASE+'/driver/duty/'+duty['id']+'/end',dict(version=duty['version'],ended_at=before.isoformat())))
-    data=dict(duty_id=duty['id'],captured_at=datetime.now(timezone.utc).isoformat(),latitude=49.2,longitude=-123.1,accuracy_m=5,location_permission='GRANTED')
-    assert post(mobile,BASE+'/driver/location',data).status_code==409
-    assert post(mobile,BASE+'/driver/location',{**data,'captured_at':before.isoformat()}).status_code==201
-    unavailable=new_order(w)
-    assignment=dict(version=unavailable['version'],driver_id=w['driver']['id'],vehicle_id=w['vehicle']['id'],planned_at=datetime.now(timezone.utc).isoformat())
-    rejected=post(w['client'],BASE+f'/orders/{unavailable["id"]}/assign',assignment)
-    assert rejected.status_code==409 and 'On Duty' in rejected.json()['error']['message']
-    distance=next(r['id'] for r in w['rates'] if r['data']['method']=='BASE_PLUS_DISTANCE' and r['active'])
-    order=new_order(w,rate_card_id=distance)
-    assert order['pricing']['status']=='NEEDS_ATTENTION'
-    assert order['pricing']['total'] is None
-
-
 def test_cross_company_foreign_keys_and_rls(setup):
     w=setup;order=new_order(w);client=w['client']
     login(client);other=company(client,'other');login(client,'dispatch','other','dispatcher')
@@ -448,19 +361,13 @@ def test_open_issues_never_hold_completion_and_resolve_with_it(setup):
     assert len(issues)==1 and issues[0]['resolved'] and issues[0]['resolution']=='Resolved automatically when the order was completed.'
 
 
-def test_web_projections_quotes_and_stop_issue_scope(setup):
+def test_web_projections_and_stop_issue_scope(setup):
     w=setup; client=w['client']; mobile=w['mobile']
     with TestClient(app,headers=HEADERS) as portal:
         login(portal,'customer','acme',w['shipper']['email'],w['shipper']['initial_password'])
         preferences=check(portal.get(BASE+'/booking-preferences'))
-        assert set(preferences)=={'currency','time_zone','weight_unit','dimension_unit','distance_unit','gst_enabled','gst_percent','provincial_enabled','provincial_percent','fuel_enabled','fuel_percent','work_hours','holidays','default_service_id'}
+        assert set(preferences)=={'currency','time_zone','weight_unit','dimension_unit','distance_unit','gst_enabled','gst_percent','provincial_enabled','provincial_percent','work_hours','holidays','dispatch_fee_percent'}
         assert preferences['weight_unit']=='lb'
-        assert portal.get(BASE+'/quotes').status_code==403
-    first=check(post(client,BASE+'/quotes',booking(None,w['service'],w['type_id'],w['fixed'])),201)
-    second=check(post(client,BASE+'/quotes',booking(None,w['service'],w['type_id'],w['fixed'])),201)
-    page=check(client.get(BASE+'/quotes?limit=1'));assert len(page)==1
-    rest=check(client.get(BASE+'/quotes',params={'after':page[0]['id']}))
-    assert {q['id'] for q in page+rest}=={first['id'],second['id']}
     assert check(client.get(BASE+'/orders'))==[]
     order=new_order(w);stop=order['facts']['stops'][0]['id']
     assert post(mobile,BASE+f'/driver/stops/{stop}/issue',{'kind':'OTHER','description':'Cannot claim another order'}).status_code==404
@@ -531,21 +438,6 @@ def test_dispatcher_completes_assigned_order_without_driver_pod(setup):
     assert len(proof)==1 and proof[0]['completed_by_dispatcher'] is True and proof[0]['evidence']==[]
     assert done['pricing']==first['pricing']
 
-
-def test_hourly_dispatcher_completion_keeps_quoted_price_without_invoice_review(setup):
-    w=setup;client=w['client']
-    hourly=next(r['id'] for r in w['rates'] if r['data']['method']=='HOURLY')
-    order=new_order(w,rate_card_id=hourly,estimated_minutes=60)
-    assert order['pricing']['status']=='PRICED'
-    assign(w,order)
-    assigned=check(client.get(BASE+f'/orders/{order["id"]}'))
-    done=check(post(client,BASE+f'/orders/{order["id"]}/complete',{'version':assigned['version']}))
-    assert done['status']=='COMPLETED' and done['pricing']==order['pricing']
-    assert not any(item['order_id']==order['id'] for item in check(client.get(BASE+'/monitor'))['needs_attention'])
-    with owner_engine.connect() as db:
-        assert db.scalar(text('select count(*) from email_deliveries'))==0
-
-
 def test_driver_orders_profile_and_viewable_proof(setup):
     w=setup;client=w['client'];mobile=w['mobile']
     profile=check(mobile.get(BASE+'/driver/profile'))
@@ -559,7 +451,7 @@ def test_driver_orders_profile_and_viewable_proof(setup):
     route=assign(w,order)
     listed=check(mobile.get(BASE+'/driver/orders'))
     assert [row['id'] for row in listed]==[order['id']] and listed[0]['status']=='ASSIGNED' and listed[0]['route_status']=='PLANNED'
-    assert listed[0]['service_name'] and [s['kind'] for s in listed[0]['stops']]==['PICKUP','DROPOFF']
+    assert [s['kind'] for s in listed[0]['stops']]==['PICKUP','DROPOFF']
     assert listed[0]['shipper']=={'name':'Alice Shipper','company_name':'Fresh Test','phone':'6045550101','email':'alice@example.com'}
     assert 'warehouse' not in listed[0]['shipper']
     assert not {'pricing','booking','facts','subtotal','internal_notes'} & set(listed[0]) and 'subtotal' not in str(listed)

@@ -80,10 +80,8 @@ def clear_alerts(db, actor, name, op, plan):
     rows = records.open_issues(db, actor.organization_id, order)
     warnings = [(orders[order_id], row) for order_id, items in attention.items() for row in items
         if not row['hidden'] and (order is None or order_id == order.id)]
-    waiting = records.waiting_requests(db, actor.organization_id)
     if not rows and not warnings:
-        return reply(f'{f"Order {order.number} has" if order else "There is"} nothing to clear in Needs Attention.'
-            + (f' {waiting} incoming request{"s" if waiting != 1 else ""} still need review.' if waiting and not order else ''), refs)
+        return reply(f'{f"Order {order.number} has" if order else "There is"} nothing to clear in Needs Attention.', refs)
     number = numbers(db, actor, {row.order_id for row in rows})
     lines = issue_lines(rows, number) + [{'field': f'{item.number} {LABELS.get(row["key"]) or row["key"].partition(":")[2].replace("_", " ").lower() or "alert"}',
         'before': 'Showing', 'after': 'Hidden until the order changes'} for item, row in warnings]
@@ -91,8 +89,6 @@ def clear_alerts(db, actor, name, op, plan):
         'hide': [{'order_id': str(item.id), 'key': row['key'], 'order_version': item.version, 'severity': row['severity']} for item, row in warnings]})
     lines = capped(lines, 'alerts')
     if rows: lines.append({'field': 'Resolution', 'after': body['resolution']})
-    if waiting and not order:
-        lines.append({'field': 'Not included', 'after': f'{waiting} incoming request{"s" if waiting != 1 else ""} waiting for review; ask me to discard them'})
     count = len(rows) + len(warnings)
     return proposal(name, op, f'{count} alert{"" if count == 1 else "s"}' + (f' on order {order.number}' if order else ''), body, lines, references=refs)
 

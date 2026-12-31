@@ -96,8 +96,13 @@ def send(delivery, account=None):
     message['Subject'] = delivery.subject
     message['Message-ID'] = delivery.message_id
     message['Date'] = format_datetime(now())
+    cc = getattr(delivery, 'cc', '') or ''
+    if cc: message['Cc'] = cc
     message.set_content(delivery.body_text)
     add_html(message, delivery.body_html)
+    for item in getattr(delivery, 'attachments', None) or []:
+        main, sub = item['media_type'].split('/', 1)
+        message.add_attachment(base64.b64decode(item['content']), maintype=main, subtype=sub, filename=item['file_name'])
     smtp = _open(account)
     try:
         try:
@@ -105,9 +110,10 @@ def send(delivery, account=None):
             mail_code, _ = smtp.mail(sender)
             if mail_code != 250:
                 raise (PermanentFailure('SMTP_SENDER_REJECTED') if mail_code >= 500 else TemporaryFailure('SMTP_SENDER_TEMPORARY'))
-            rcpt_code, _ = smtp.rcpt(delivery.recipient)
-            if rcpt_code not in (250, 251):
-                raise (PermanentFailure('SMTP_RECIPIENT_REJECTED') if rcpt_code >= 500 else TemporaryFailure('SMTP_RECIPIENT_TEMPORARY'))
+            for address in [delivery.recipient] + ([cc] if cc else []):
+                rcpt_code, _ = smtp.rcpt(address)
+                if rcpt_code not in (250, 251):
+                    raise (PermanentFailure('SMTP_RECIPIENT_REJECTED') if rcpt_code >= 500 else TemporaryFailure('SMTP_RECIPIENT_TEMPORARY'))
         except smtplib.SMTPAuthenticationError:
             raise PermanentFailure('SMTP_AUTHENTICATION') from None
         except smtplib.SMTPResponseException as exc:

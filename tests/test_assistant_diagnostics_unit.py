@@ -197,7 +197,7 @@ class DecisionWorkerAndProblemsTests(unittest.TestCase):
 
 
 class WorkspaceKnowledgeTests(unittest.TestCase):
-    def test_company_settings_summary_exposes_weekly_hours_holidays_taxes_fuel_and_no_pii(self):
+    def test_company_settings_summary_exposes_weekly_hours_holidays_taxes_and_no_pii(self):
         from zoneinfo import ZoneInfo
         from app.assistant import knowledge
         observed = datetime(2026, 11, 30, 10, 55, tzinfo=timezone.utc)
@@ -206,8 +206,8 @@ class WorkspaceKnowledgeTests(unittest.TestCase):
         self.assertEqual(summary['weekly_work_hours']['Sunday'], 'Closed')
         self.assertEqual(summary['weekly_work_hours']['Monday'], '6:00 AM–7:00 PM')
         self.assertEqual(summary['upcoming_holidays'][0]['name'], 'Christmas Day')
-        self.assertEqual(summary['tms_mode'], 'Built-in Dispatra TMS')
-        self.assertIsNotNone(summary['fuel_surcharge_percent'])
+        self.assertNotIn('tms_mode', summary)
+        self.assertNotIn('fuel_surcharge_percent', summary)
         self.assertNotIn('email', json.dumps(summary).lower())
         self.assertNotIn('phone', json.dumps(summary).lower())
 
@@ -266,7 +266,7 @@ class WorkspaceKnowledgeTests(unittest.TestCase):
             discount={'kind': 'PERCENT', 'value': '10'}, warehouse={'text': '1055 Canada Place'}, instructions='Back dock only',
         )
         s_info = knowledge.diagnose_shipper(None, ORG, ship, zone)
-        self.assertEqual(s_info['discount'], {'kind': 'PERCENT', 'value': '10'})
+        self.assertNotIn('discount', s_info)
         self.assertEqual(s_info['instructions'], 'Back dock only')
 
 
@@ -288,7 +288,7 @@ class AssignmentDecisionTests(unittest.TestCase):
             report = diagnostics.diagnose_order(None, ACTOR, order, observed, config=config)
         view = report['assignment_decision']
         self.assertEqual(view['chosen_driver'], 'Maya')
-        self.assertIn('return load', view['ranking_rule'])
+        self.assertIn('heading the Order', view['ranking_rule'])
         first, second = view['ranking']
         self.assertEqual((first['rank'], first['chosen'], first['zone_fit']), (1, True, 'return load home'))
         self.assertEqual((second['driver_name'], second['zone_fit'], second['score'], second['distance_to_pickup_km'], second['start_position']),

@@ -63,7 +63,7 @@ def test_owner_contact_save_replay_clear_and_dispatcher_draft_conflict(client):
     assert client.put(SETTINGS, json={'version': profile['version'], 'data': profile['data']}, headers={'Idempotency-Key': str(uuid4())}).status_code == 409
     saved = client.get(SETTINGS).json()
     assert saved['data']['phone'] == body['phone'] and saved['data']['address'] == body['address']
-    assert saved['data']['fuel_percent'] == profile['data']['fuel_percent']
+    assert saved['data']['gst_percent'] == profile['data']['gst_percent']
     login(client)
     cleared = save(client, org, {**body, 'version': 2, 'settings_version': 2, 'phone': '', 'address': ''})
     assert cleared.status_code == 200, cleared.text

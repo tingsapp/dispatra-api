@@ -112,13 +112,12 @@ class OperationTests(unittest.TestCase):
         self.assertEqual([m['content'] for m in seen[GroundedAnswer][:8]], [f'turn {i}' for i in range(8)])
 
     def test_catalog_inventory_lists_every_item_with_its_details(self):
-        catalog = {'accessorials': [{'name': f'Extra {i}', 'code': f'X{i}', 'amount': '25.00', 'required_equipment': ['dolly'],
-            'required_crew': 2} for i in range(10)]}
-        with patch('app.assistant.knowledge.catalog_and_rates', return_value=catalog):
-            total, names = service.other_inventory(None, ORG, 'ACCESSORIAL', False)
+        catalog = {'vehicle_types': [{'name': f'Reefer {i}', 'code': f'R{i}', 'equipment': ['reefer']} for i in range(10)]}
+        with patch('app.assistant.knowledge.equipment', return_value=catalog):
+            total, names = service.other_inventory(None, ORG, 'VEHICLE_TYPE', False)
         self.assertEqual(total, 10)
         self.assertEqual(len(names), 10)
-        self.assertEqual(names[0], 'Extra 0 (X0) · amount: 25.00 · required equipment: dolly · required crew: 2')
+        self.assertEqual(names[0], 'Reefer 0 (R0) · equipment: reefer')
         self.assertIsNone(service.simple_inventory('List quotes'))
         self.assertIsNone(service.simple_inventory('How many issues?'))
 
@@ -247,18 +246,6 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(card.body['kind'], 'UNSAFE')
         self.assertEqual(card.body['description'], 'Unsafe loading at pickup')
 
-    def test_extra_time_decision_names_stop_and_waits_for_confirmation(self):
-        stop_id = uuid4()
-        order = SimpleNamespace(id=uuid4(), number='DDO-1042', status='COMPLETED', version=5, booking={'shipper': {'name': 'Acme'}},
-            pricing={'extra_time': {'stops': [{'stop_id': str(stop_id), 'stop': 'Pickup 1',
-                'status': 'REVIEW', 'minutes_over': 20, 'amount': '50.00'}]}})
-        with patch.object(records, 'find', return_value=[order]):
-            result = changes.prepare(None, ACTOR, plan('ORDER', 'EXTRA_TIME', 'DDO-1042', 'Waive extra time for Pickup 1'))
-        card = result['change']
-        self.assertEqual(card.operation, 'ORDER.EXTRA_TIME')
-        self.assertEqual(card.body, {'version': 5, 'stop_id': str(stop_id), 'charge': False})
-        self.assertEqual(card.lines[0].after, 'Waived')
-
     def test_operational_issue_acknowledgement_prepares_a_versioned_card(self):
         order = SimpleNamespace(id=uuid4(), number='DDO-1042', status='ASSIGNED', booking={'shipper': {'name': 'Acme'}})
         incident = SimpleNamespace(id=uuid4(), title='Late pickup', kind='LATE_PICKUP', version=3)
@@ -271,18 +258,6 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(card.target_id, incident.id)
         self.assertEqual(card.body, {'version': 3})
 
-    def test_request_details_email_waits_for_confirmation(self):
-        row = SimpleNamespace(id=uuid4(), version=4, shipper_id=uuid4(), subject='Delivery request',
-            from_name='Acme', from_address='acme@example.com')
-        with patch.object(records, 'find_requests', return_value=[('EMAIL', row)]):
-            result = workspace.requests(None, ACTOR,
-                plan('REQUEST', 'REQUEST_DETAILS', 'Delivery request'), records.operation)
-        card = result['change']
-        self.assertEqual(card.operation, 'EMAIL_REQUEST.REQUEST_DETAILS')
-        self.assertEqual(card.target_id, row.id)
-        self.assertEqual(card.body, {'version': 4})
-
-
 class DraftingTests(unittest.TestCase):
     def test_names_resolve_inside_the_company_and_ambiguity_is_reported(self):
         vehicle = SimpleNamespace(id=uuid4(), number='DDV-V12', plate='V12', data={'name': 'Van 12'})
@@ -293,13 +268,6 @@ class DraftingTests(unittest.TestCase):
         with patch.object(records, 'find', return_value=[vehicle, vehicle]), self.assertRaises(drafting.Incomplete) as error:
             drafting.resolve(None, ORG, {'data': {'vehicle_id': 'Van'}}, None)
         self.assertIn('More than one vehicle', error.exception.problems[0])
-
-    def test_accessorial_selections_resolve_by_name(self):
-        extra = SimpleNamespace(id=uuid4(), code='LIFTGATE', data={'name': 'Liftgate'})
-        with patch.object(records, 'find', return_value=[extra]) as find:
-            body = drafting.resolve(None, ORG, {'booking': {'accessorials': [{'id': 'Liftgate', 'quantity': '1'}]}}, None)
-        self.assertEqual(body['booking']['accessorials'][0]['id'], str(extra.id))
-        self.assertEqual(find.call_args.args[2], 'ACCESSORIAL')
 
     def test_unchanged_addresses_stay_and_new_ones_are_verified(self):
         with patch('app.intake.geocode.verify') as verify:
@@ -326,10 +294,10 @@ class DraftingTests(unittest.TestCase):
     def test_the_ai_schema_asks_for_names_and_one_line_addresses(self):
         vehicle = changes.schema(records.OPERATIONS['VEHICLE']['CREATE'])
         self.assertEqual(vehicle['properties']['type_id']['type'], 'string')
-        self.assertIn('vehicle type', vehicle['properties']['type_id']['description'])
+        self.assertIn('equipment', vehicle['properties']['type_id']['description'])
         self.assertEqual(vehicle['properties']['parking_address']['type'], 'string')
         order = changes.schema(records.OPERATIONS['ORDER']['UPDATE'])['$defs']
-        self.assertIn('additional service', order['AccessorialSelection']['properties']['id']['description'])
+        self.assertNotIn('AccessorialSelection', order)
 
     def test_labels_and_values_read_plainly(self):
         self.assertEqual([drafting.title(key) for key in ('type_id', 'payload_kg', 'volume_m3')], ['Type', 'Payload (kg)', 'Volume (m³)'])
@@ -481,14 +449,13 @@ class PrepareTests(unittest.TestCase):
         issue = SimpleNamespace(id=uuid4(), order_id=order.id, kind='DAMAGED_GOODS', version=2)
         db = Mock(); db.execute.return_value.all.return_value = [(order.id, 'DTO-2559')]
         with patch.object(cleanup, 'open_attention', return_value=({order.id: order}, {order.id: [warning, hidden]})), \
-             patch.object(records, 'open_issues', return_value=[issue]), patch.object(records, 'waiting_requests', return_value=2):
+             patch.object(records, 'open_issues', return_value=[issue]):
             change = changes.prepare(db, ACTOR, plan('ALERT', 'CLEAR_ALL'))['change']
         self.assertEqual((change.operation, change.subject, change.target_id), ('ALERT.CLEAR_ALL', '2 alerts', None))
         self.assertEqual(change.body['hide'], [{'order_id': str(order.id), 'key': 'OPERATIONAL:LATE_PICKUP', 'order_version': 5, 'severity': 'WARNING'}])
         self.assertEqual(change.body['issues'], [{'id': str(issue.id), 'version': 2}])
         fields = [line.field for line in change.lines]
-        self.assertEqual(fields, ['DTO-2559 damaged goods', 'DTO-2559 late pickup', 'Resolution', 'Not included'])
-        self.assertIn('2 incoming requests', change.lines[-1].after)
+        self.assertEqual(fields, ['DTO-2559 damaged goods', 'DTO-2559 late pickup', 'Resolution'])
 
     def test_confirmed_clear_hides_then_resolves(self):
         from app.assistant.schemas import AlertClear
@@ -499,36 +466,6 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(hide.call_args.args[2], body.hide)
         self.assertEqual(resolve.call_args.args[2].resolution, 'Checked with driver')
 
-    def test_one_email_request_is_found_and_discarded_by_its_version(self):
-        row = SimpleNamespace(id=uuid4(), version=3, status='NEEDS_REVIEW', from_name='Pacific Office Supply', from_address='po@example.com',
-            subject='Pickup tomorrow', draft=None, missing=[])
-        with patch.object(records, 'find_requests', return_value=[('EMAIL', row)]):
-            change = changes.prepare(None, ACTOR, plan('REQUEST', 'DISCARD', 'Pacific'))['change']
-            draftless = changes.prepare(None, ACTOR, plan('REQUEST', 'CREATE_ORDER', 'Pacific'))
-        self.assertEqual((change.operation, change.target_id, change.body, change.destructive), ('EMAIL_REQUEST.DISCARD', row.id, {'version': 3}, True))
-        self.assertIsNone(draftless['change']); self.assertIn('no order draft', draftless['message'])
-        tms = SimpleNamespace(id=uuid4(), external_id='TMS-88', status='FAILED')
-        with patch.object(records, 'find_requests', return_value=[('TMS', tms)]):
-            self.assertEqual(changes.prepare(None, ACTOR, plan('REQUEST', 'RETRY', 'TMS-88'))['change'].operation, 'TMS_REQUEST.RETRY')
-            self.assertIsNone(changes.prepare(None, ACTOR, plan('REQUEST', 'LINK_SHIPPER', 'TMS-88'))['change'])
-
-    def test_discarding_all_requests_gives_every_email_its_own_key(self):
-        from app.assistant.schemas import RequestBatch
-        first, second = uuid4(), uuid4()
-        body = RequestBatch(emails=[{'id': first, 'version': 1}, {'id': second, 'version': 4}], tms=[uuid4()])
-        with patch('app.intake.routes.discard') as discard, patch('app.integrations.routes.dismiss_inbox') as dismiss:
-            self.assertEqual(workspace.run_discard_all(None, ACTOR, body, 'chat-key-0123456789'), {'updated': 3})
-        self.assertEqual([call.args[4] for call in discard.call_args_list], [f'chat-key-0123456789:{first}', f'chat-key-0123456789:{second}'])
-        dismiss.assert_called_once()
-
-    def test_quote_is_sent_to_the_address_given(self):
-        from datetime import datetime, timezone
-        quote = SimpleNamespace(id=uuid4(), version=1, pricing={'total': '42.00', 'currency': 'CAD'}, created_at=datetime(2026, 11, 14, tzinfo=timezone.utc))
-        db = Mock(); db.scalar.return_value = quote
-        change = changes.prepare(db, ACTOR, plan('QUOTE', 'SEND', '', 'send it to buyer@example.com'))['change']
-        self.assertEqual((change.target_id, change.body), (quote.id, {'version': 1, 'recipient': 'buyer@example.com'}))
-        self.assertIsNone(changes.prepare(db, ACTOR, plan('QUOTE', 'SEND', '', 'send it'))['change'])
-
     def test_password_reset_card_never_carries_a_password(self):
         row = driver_row(); row.archived_at = None
         with patch.object(records, 'find', return_value=[row]):
@@ -536,12 +473,10 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual((change.operation, change.target_id, change.body), ('DRIVER.RESET_PASSWORD', row.id, {'version': 4}))
 
     def test_integration_drafts_drop_secrets_and_unset_integrations_are_refused(self):
-        tms = changes.schema(records.OPERATIONS['TMS']['UPDATE'])
-        self.assertNotIn('credential', tms['properties']); self.assertNotIn('webhook_secret', tms['properties'])
         self.assertNotIn('password', changes.schema(records.OPERATIONS['MAILBOX']['UPDATE'])['properties'])
         with patch.object(records, 'company_record', return_value=None):
             result = changes.prepare(None, ACTOR, plan('MAILBOX', 'UPDATE', '', 'use port 995'))
-        self.assertIsNone(result['change']); self.assertIn('Integrations', result['message'])
+        self.assertIsNone(result['change']); self.assertIn('isn’t set up', result['message'])
         with patch.object(workspace.connectors, 'get', return_value=None):
             self.assertIn('isn’t connected', changes.prepare(None, ACTOR, plan('CONNECTOR', 'DISCONNECT', 'samsara'))['message'])
 
@@ -674,7 +609,7 @@ class PrepareTests(unittest.TestCase):
         due = {'key': 'DUE', 'flag': 'DUE', 'description': 'Scheduled pickup time reached; pickup is still pending.', 'at': None, 'severity': None, 'hidden': False}
         db = Mock(); db.execute.return_value.all.return_value = []
         with patch.object(cleanup, 'open_attention', return_value=({order.id: order}, {order.id: [due]})), \
-             patch.object(records, 'open_issues', return_value=[]), patch.object(records, 'waiting_requests', return_value=0):
+             patch.object(records, 'open_issues', return_value=[]):
             change = changes.prepare(db, ACTOR, plan('ALERT', 'CLEAR_ALL'))['change']
         self.assertEqual(change.body['hide'], [{'order_id': str(order.id), 'key': 'DUE', 'order_version': 2, 'severity': None}])
         self.assertEqual(change.lines[0].field, 'DTO-100 pickup due')
@@ -814,8 +749,7 @@ class ConfirmTests(unittest.TestCase):
                 ('ORDER.CANCEL', None, {'version': 1}), ('SETTINGS.UPDATE', uuid4(), {}), ('ORDER.CANCEL', uuid4(), {'version': 0}),
                 ('NOTIFICATION.READ_ALL', uuid4(), {}), ('NOTIFICATION.READ_ALL', None, {'all': True}),
                 ('ISSUE.RESOLVE_ALL', None, {'issues': [], 'resolution': 'done'}), ('ALERT.CLEAR_ALL', uuid4(), {'resolution': 'done'}),
-                ('ALERT.CLEAR_ALL', None, {'resolution': 'done'}), ('DRIVER.RESET_PASSWORD', None, {'version': 1}),
-                ('TMS.UPDATE', None, {'base_url': 'https://tms.example.com', 'credential': 'new-secret-123'})]:
+                ('ALERT.CLEAR_ALL', None, {'resolution': 'done'}), ('DRIVER.RESET_PASSWORD', None, {'version': 1})]:
             with self.subTest(operation=operation), self.assertRaises(HTTPException) as error:
                 changes.confirm(None, ACTOR, AssistantChangeCommand(operation=operation, target_id=target, body=body), 'chat-key-0123456789')
             self.assertEqual(error.exception.status_code, 422)

@@ -88,29 +88,6 @@ def password_reset(code):
         footer='If you did not request this reset, you can safely ignore this email.')
 
 
-def quote(company, title, recipient, pricing, details):
-    currency = str(pricing.get('currency', 'CAD'))
-    lines = [(str(line['label']), str(line['amount'])) for line in pricing.get('lines', [])]
-    summary = [('Subtotal', str(pricing['subtotal'])), ('Tax', str(pricing['tax']))]
-    total = f"{pricing['total']} {currency}"
-    text = '\n'.join([company, title, '', f'To: {recipient}', *details, '',
-        *(f'{label}: {amount}' for label, amount in lines + summary), f'Total: {total}']) + '\n'
-    content = paragraph(f'Your delivery quote from {company} is ready. Review the details and pricing below.')
-    content += paragraph(f'To: {recipient}')
-    content += '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:24px 0;background:#f6f8f9;border-radius:8px"><tr><td style="padding:20px">'
-    for detail in details:
-        label, separator, value = detail.partition(': ')
-        content += f'<p style="margin:0 0 10px;color:#475569;font-size:14px;line-height:22px"><strong style="color:#182c34">{escape(label)}{":" if separator else ""}</strong>{"<br>" + escape(value) if separator else ""}</p>'
-    content += '</td></tr></table>'
-    content += '<h2 style="margin:28px 0 12px;font-size:16px;line-height:24px;color:#182c34">Price summary</h2>'
-    content += f'<table aria-label="Quote price summary" width="100%" cellspacing="0" cellpadding="0" border="0" style="table-layout:fixed;font-size:14px;line-height:22px"><tr><th align="left" style="padding:10px 0;color:#64748b;font-weight:400">Description</th><th align="right" style="padding:10px 0;color:#64748b;font-weight:400">Amount ({escape(currency)})</th></tr>'
-    for label, amount in lines + summary:
-        content += f'<tr><td style="padding:12px 0;border-top:1px solid #e8edef;color:#475569">{escape(label)}</td><td align="right" style="padding:12px 0 12px;border-top:1px solid #e8edef;color:#182c34">{escape(amount)}</td></tr>'
-    content += f'<tr><th align="left" style="padding:18px 12px;background:#f3f7f7;border-top:2px solid #dce7e7;font-size:16px">Total</th><td align="right" style="padding:18px 12px;background:#f3f7f7;border-top:2px solid #dce7e7;font-size:18px;font-weight:700">{escape(total)}</td></tr></table>'
-    return text, layout(category='Delivery quote', title=title, preheader=f'Your delivery quote from {company}: {total}.',
-        content=content, company=company, footer=f'This quote was prepared by {company}. Contact them with any questions about your delivery.')
-
-
 def order_update(company, name, title, body, link=''):
     footer = f'You receive order updates from {company}. Ask them to turn these emails off.'
     text = '\n'.join([f'Hello {name},', '', body, *(['', f'View your orders: {link}'] if link else []), '', company, '', footer]) + '\n'

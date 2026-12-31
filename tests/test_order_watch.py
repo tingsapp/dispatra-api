@@ -271,14 +271,6 @@ def test_reported_ready_time_drives_followup_without_repeated_unchanged_question
     monkeypatch.setattr(scan,'now',lambda:now()+timedelta(minutes=11));review(w)
     q=check(w['mobile'].get(BASE+'/driver/operational/questions'))[0]
     check(post(w['mobile'],BASE+f'/driver/operational/questions/{q["id"]}/reply',dict(version=q['version'],reason='ITEMS_NOT_READY',details='Waiting for packing',estimated_ready_at=(now()+timedelta(minutes=20)).isoformat())))
-    # Extra time is priced as the driver completes the Order: their answered question's reason must count though RLS hides incidents.
-    from app.operations.pricing import stop_reasons_by_stop
-    with Session(owner_engine) as db:
-        org=db.get(Order,UUID(order['id'])).organization_id
-    driver=SimpleNamespace(organization_id=org,role='DRIVER',shipper_id=None,driver_id=UUID(w['driver']['id']))
-    with Session(engine) as db,db.begin():
-        context(db,org,False,None,driver.driver_id)
-        assert 'ITEMS_NOT_READY' in stop_reasons_by_stop(db,driver,db.get(Order,UUID(order['id']))).get(UUID(visit['stop_id']),[])
     monkeypatch.setattr(scan,'now',lambda:now()+timedelta(minutes=21));review(w)
     pending=check(w['mobile'].get(BASE+'/driver/operational/questions'));assert len(pending)==1
     assert pending[0]['version']==q['version']+2 and 'estimated readiness' in pending[0]['prompt']

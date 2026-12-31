@@ -32,9 +32,6 @@ def test_retirement_archives_legacy_invoices_and_cancels_old_sends(setup):
     w = setup
     client = w['client']
     order = new_order(w)
-    quote = check(post(client, BASE + '/quotes', booking(None, w['service'], w['type_id'], rate=w['fixed'])), 201)
-    live_mail = check(post(client, BASE + f'/quotes/{quote["id"]}/send',
-        {'version':quote['version'], 'recipient':'quote@example.com'}), 202)
     requested_by = check(client.get('/api/v1/auth/me'))['id']
     invoice_id, mail_id, event_id = str(uuid4()), str(uuid4()), str(uuid4())
     config = Config('alembic.ini')
@@ -62,7 +59,6 @@ def test_retirement_archives_legacy_invoices_and_cancels_old_sends(setup):
             assert db.scalar(text('SELECT status FROM archived_invoice_email_deliveries WHERE id=:id'),{'id':mail_id}) == 'PENDING'
             assert db.scalar(text('SELECT count(*) FROM email_deliveries WHERE id=:id'),{'id':mail_id}) == 0
             assert db.scalar(text('SELECT published_at FROM outbox_events WHERE id=:id'),{'id':event_id}) is not None
-            assert db.scalar(text('SELECT status FROM email_deliveries WHERE id=:id'),{'id':live_mail['id']}) == 'PENDING'
             assert db.scalar(text("SELECT has_table_privilege('dispatra_app','archived_invoices','SELECT')")) is False
             assert db.scalar(text("SELECT has_table_privilege('dispatra_app','archived_shipper_payment_terms','SELECT')")) is False
             assert db.scalar(text('SELECT terms FROM archived_shipper_payment_terms WHERE id=:id'), {'id':w['shipper']['id']}) == 'NET60'
@@ -81,16 +77,13 @@ def test_retirement_archives_legacy_invoices_and_cancels_old_sends(setup):
         command.upgrade(config, 'head')
 
 
-def test_new_quotes_and_bookings_omit_retired_financial_defaults(setup):
+def test_new_bookings_omit_retired_financial_defaults(setup):
     w = setup
-    with owner_engine.begin() as db:
-        db.execute(text("UPDATE rate_cards SET data=data || jsonb_build_object('settle_actual',true) WHERE id=:id"), {'id':w['fixed']})
     order = new_order(w)
     assert order['pricing']['status'] == 'PRICED'
-    assert 'settle_actual' not in order['pricing']['context']['card']
+    assert 'card' not in order['pricing']['context']
     assert all('terms' not in party for party in order['booking'].values())
-    quote = check(post(w['client'], BASE + '/quotes', booking(None, w['service'], w['type_id'], rate=w['fixed'])), 201)
-    assert 'settle_actual' not in quote['pricing']['context']['card']
+
 
 
 def uuid_from(value):

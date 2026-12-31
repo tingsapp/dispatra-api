@@ -1,4 +1,4 @@
-"""Owner-only progress, diagnostics and bounded repair authorization on restricted PostgreSQL."""
+"""Owner-only progress and diagnostics on restricted PostgreSQL."""
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -13,10 +13,7 @@ from app.models import LoginSession, User, now
 from app.agents import technical_worker, diagnostics
 from app.agents.models import AgentRun, AgentLog, TechnicalIssue, RuntimeDiagnostic
 from app.agents.telemetry import monitor_run
-from app.intake import extract, worker as order_worker
-from app.intake.models import EmailIntake
 from conftest import HEADERS, login, company, post, owner_engine
-from test_email_intake import agent, raw_email
 from test_manual_operations import setup
 
 ROOT = '/api/v1/platform/agents'
@@ -26,15 +23,6 @@ def snapshot(client):
     response = client.get(ROOT + '/monitor')
     assert response.status_code == 200, response.text
     return response.json()
-
-
-def failed_intake(agent):
-    agent['extracted']['value'] = extract.Unavailable('AI_UNAVAILABLE', retry=False)
-    agent['inbox'].add(raw_email(body='Private customer content'))
-    order_worker.cycle()
-    with Session(owner_engine) as db:
-        return db.scalar(select(EmailIntake.id).where(EmailIntake.status == 'FAILED'))
-
 
 def test_owner_monitor_auth_rls_and_live_progress(client):
     login(client); org = company(client)
@@ -81,87 +69,6 @@ def test_automatic_expired_session_cleanup_preserves_active_sessions_and_coalesc
         assert db.get(LoginSession, '0' * 64) is None
     assert client.get(ROOT + '/issues', params={'status': 'ALL'}).json()['items'][0]['automatic'] is True
 
-
-def test_failed_order_processing_needs_versioned_owner_approval_and_requeues_once(agent):
-    identity = failed_intake(agent)
-    assert identity
-    technical_worker.cycle(force=True)
-    with TestClient(app, headers=HEADERS) as owner:
-        login(owner)
-        report, = [row for row in snapshot(owner)['issues'] if row['kind'] == 'ORDER_PROCESSING']
-        assert report['status'] == 'AWAITING_APPROVAL' and 'target_id' not in report
-        assert 'Private customer content' not in str(snapshot(owner))
-        with Session(owner_engine) as db: assert db.get(EmailIntake, identity).status == 'FAILED'
-        assert post(agent['client'], ROOT + f"/issues/{report['id']}/approve", {'version': 1}).status_code == 403
-        assert post(owner, ROOT + f"/issues/{report['id']}/approve", {'version': 99}).status_code == 409
-        key = str(uuid4())
-        path = ROOT + f"/issues/{report['id']}/approve"
-        approved = post(owner, path, {'version': 1}, key)
-        assert approved.status_code == 202 and approved.json()['status'] == 'APPROVED'
-        # Persisted pre-flowchart responses must remain replayable after adding agent attribution.
-        from app.models import Operation
-        with Session(owner_engine) as db, db.begin():
-            operation = db.scalar(select(Operation).where(Operation.key.endswith(':' + key)))
-            operation.result = {field: value for field, value in operation.result.items() if field != 'agent'}
-        assert post(owner, path, {'version': 1}, key).json() == approved.json()
-        technical_worker.cycle(force=True)
-        with Session(owner_engine) as db:
-            row = db.get(EmailIntake, identity)
-            assert row.status == 'RECEIVED' and row.attempts == 0
-            version = row.version
-            assert db.get(TechnicalIssue, UUID(report['id'])).status == 'APPLYING'
-        technical_worker.cycle(force=True)
-        with Session(owner_engine) as db: assert db.get(EmailIntake, identity).version == version
-        # A real terminal outcome, not enqueueing alone, verifies the repair.
-        from test_email_intake import facts
-        agent['extracted']['value'] = facts(is_order_request=False)
-        order_worker.cycle()
-        technical_worker.cycle(force=True)
-        with Session(owner_engine) as db:
-            assert db.get(EmailIntake, identity).status == 'NOT_AN_ORDER'
-            assert db.get(TechnicalIssue, UUID(report['id'])).status == 'FIXED'
-        notices = owner.get('/api/v1/platform/notifications').json()['items']
-        assert any(row['kind'] == 'technical.approval_required' and row['target'] == 'monitor' for row in notices)
-
-
-def test_changed_and_dismissed_repair_targets_are_never_replayed(agent):
-    identity = failed_intake(agent)
-    technical_worker.cycle(force=True)
-    with TestClient(app, headers=HEADERS) as owner:
-        login(owner)
-        report, = [row for row in snapshot(owner)['issues'] if row['kind'] == 'ORDER_PROCESSING']
-        assert post(owner, ROOT + f"/issues/{report['id']}/approve", {'version': 1, 'target_id': str(uuid4())}).status_code == 422
-        assert post(owner, ROOT + f"/issues/{report['id']}/approve", {'version': 1}).status_code == 202
-        with Session(owner_engine) as db, db.begin():
-            row = db.get(EmailIntake, identity); row.status = 'DISCARDED'; row.version += 1
-        technical_worker.cycle(force=True)
-        with Session(owner_engine) as db:
-            assert db.get(EmailIntake, identity).status == 'DISCARDED'
-            assert db.get(TechnicalIssue, UUID(report['id'])).status == 'SUPERSEDED'
-        assert post(owner, ROOT + f"/issues/{report['id']}/approve", {'version': 1}).status_code == 409
-
-
-def test_risky_mailbox_retry_uses_saved_settings_and_needs_approval(setup, monkeypatch):
-    from app.intake import mailbox, service
-    from test_email_delivery import connect_mailbox
-    workflow = setup
-    connect_mailbox(workflow['client'], monkeypatch)
-    org_id = UUID(workflow['client'].get('/api/v1/auth/me').json()['organization']['id'])
-    def disconnected(*args): raise mailbox.MailboxError('AUTHENTICATION')
-    monkeypatch.setattr(mailbox, 'fetch_new', disconnected)
-    service.poll_mailbox(org_id)
-    technical_worker.cycle(force=True)
-    with TestClient(app, headers=HEADERS) as owner:
-        login(owner)
-        report, = [row for row in snapshot(owner)['issues'] if row['kind'] == 'MAILBOX_CONNECTION']
-        assert report['status'] == 'AWAITING_APPROVAL'
-        assert workflow['client'].get('/api/v1/companies/acme/email-intake/mailbox').json()['last_error'] == 'AUTHENTICATION'
-        assert post(owner, ROOT + f"/issues/{report['id']}/approve", {'version': 1}).status_code == 202
-        monkeypatch.setattr(mailbox, 'fetch_new', lambda *args: (7, 0, []))
-        technical_worker.cycle(force=True)
-        with Session(owner_engine) as db: assert db.get(TechnicalIssue, UUID(report['id'])).status == 'FIXED'
-
-
 def test_diagnostics_are_coarse_tenant_derived_and_manual_reports_cannot_be_approved(client):
     login(client); company(client); login(client, 'dispatch', 'acme', 'dispatcher')
     path = '/api/v1/diagnostics/runtime'
@@ -202,26 +109,22 @@ def test_runtime_api_failures_and_interrupted_repairs_are_reported_without_sensi
     assert result['platform_attention'] >= 2
 
 
-def test_integration_and_background_delivery_failures_are_reported_without_replaying(client):
-    from app.integrations.models import TmsInbox
+def test_background_delivery_failures_are_reported_without_replaying(client):
     from app.models import OutboxEvent
     login(client); org = company(client)
     org_id = UUID(org['id'])
     with Session(owner_engine) as db, db.begin():
-        inbox = TmsInbox(organization_id=org_id, external_id='private-tms-id', revision='revision', received_via='WEBHOOK',
-            payload={'private': 'secret'}, status='NEEDS_REVIEW')
         delivery = OutboxEvent(organization_id=org_id, event_type='push.requested', entity_id=uuid4(), attempts=3, last_error_code='PRIVATE_ERROR')
-        db.add_all([inbox, delivery]); db.flush(); inbox_id, delivery_id = inbox.id, delivery.id
+        db.add(delivery); db.flush(); delivery_id = delivery.id
     technical_worker.cycle(force=True)
     result = snapshot(client)
-    reports = [row for row in result['issues'] if row['kind'] in ('TMS_PROCESSING', 'BACKGROUND_DELIVERY')]
-    assert len(reports) == 2 and all(row['status'] == 'NEEDS_ADMIN' and row['action'] is None for row in reports)
-    assert 'secret' not in str(result) and 'private-tms-id' not in str(result) and 'PRIVATE_ERROR' not in str(result)
+    reports = [row for row in result['issues'] if row['kind'] == 'BACKGROUND_DELIVERY']
+    assert len(reports) == 1 and all(row['status'] == 'NEEDS_ADMIN' and row['action'] is None for row in reports)
+    assert 'PRIVATE_ERROR' not in str(result)
     with Session(owner_engine) as db:
-        assert db.get(TmsInbox, inbox_id).status == 'NEEDS_REVIEW'
         assert db.get(OutboxEvent, delivery_id).attempts == 3
     technical_worker.cycle(force=True)
-    assert len([row for row in snapshot(client)['issues'] if row['kind'] in ('TMS_PROCESSING', 'BACKGROUND_DELIVERY')]) == 2
+    assert len([row for row in snapshot(client)['issues'] if row['kind'] == 'BACKGROUND_DELIVERY']) == 1
 
 
 def test_api_error_diagnostics_use_authenticated_company_scope(client, monkeypatch):

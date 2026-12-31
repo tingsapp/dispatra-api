@@ -44,17 +44,8 @@ def test_archive_preserves_history_and_rejects_active_dependencies(setup):
     order = check(post(client, BASE + '/orders', booking(w['shipper']['id'], w['service'], w['type_id'])), 201)
     assert archive(client, 'shippers', w['shipper']).status_code == 409
     assert archive(client, 'vehicles', w['vehicle']).status_code == 409
-    unbound = next(rate for rate in w['rates'] if not rate['is_default'] and rate['id'] != w['fixed'] and rate['active'])
-    key = str(uuid4())
-    archived = check(archive(client, 'rate-cards', unbound, key))
-    assert archived == check(archive(client, 'rate-cards', unbound, key))
-    assert archived['version'] == unbound['version'] + 1
-    assert client.put(BASE + '/rate-cards/' + unbound['id'], json={
-        'version': archived['version'], 'is_default': False, 'active': True,
-        'data': unbound['data']}, headers={'Idempotency-Key': str(uuid4())}).status_code == 409
-    assert check(client.get(BASE + '/rate-cards'))
     assert check(client.get(BASE + f'/orders/{order["id"]}'))['pricing'] == order['pricing']
-    assert archive(client, 'rate-cards', next(rate for rate in w['rates'] if rate['is_default'])).status_code == 409
+    assert client.get(BASE + '/rate-cards').status_code == 404
     driver = check(archive(client, 'drivers', w['driver']))
     assert driver['version'] == w['driver']['version'] + 1
     assert check(client.get(BASE + f'/drivers/{w["driver"]["id"]}'))['active'] is False

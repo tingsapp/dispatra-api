@@ -1,6 +1,5 @@
 import pytest
 from pydantic import ValidationError
-from app.operations.pricing import extra_time_status
 from app.operations.schemas import SettingsData, SettingsUpdate
 from app.operations.stop_reasons import DEFAULT, PLATFORM, REASONS, Policy, with_added
 
@@ -33,22 +32,6 @@ def test_a_saved_list_is_complete_renames_and_adds_custom_reasons_in_a_fixed_ord
     assert policy.check(['OTHER'], '', []) == 'Describe the issue when choosing Other issue.'
     assert policy.check(['NO_PROBLEM'], '', []) is not None and policy.check(['NO_PROBLEM'], '', [], report=False) is None
 
-
-def test_extra_time_follows_responsibility_and_the_reason_charge_rule():
-    policy = Policy([row('HANDLING_IN_PROGRESS', 'Loading or unloading', charge='REVIEW'), row('NEED_HELPER', 'Need handling assistance', charge='NEVER'),
-        row('VEHICLE_PROBLEM', 'Vehicle problem', 'CARRIER', 'NEVER'), row('ITEMS_NOT_READY', 'Goods not ready', 'SHIPPER'), CUSTOM])
-    assert extra_time_status(policy, ['CUSTOM_DOCK_BUSY']) == ('SHIPPER', 'CHARGED')
-    assert extra_time_status(policy, ['VEHICLE_PROBLEM', 'ITEMS_NOT_READY']) == ('CARRIER', 'EXCLUDED')
-    assert extra_time_status(policy, ['NEED_HELPER']) == ('UNDECIDED', 'EXCLUDED')
-    assert extra_time_status(policy, ['HANDLING_IN_PROGRESS', 'ITEMS_NOT_READY']) == ('UNDECIDED', 'REVIEW')
-    # Platform rules: Traffic delay leaves the stop to its other reasons; Unsafe situation and Another issue go to review.
-    assert extra_time_status(policy, ['TRAFFIC', 'ITEMS_NOT_READY']) == ('SHIPPER', 'CHARGED')
-    assert extra_time_status(policy, ['TRAFFIC']) == ('UNDECIDED', 'CHARGED')
-    assert extra_time_status(policy, ['UNSAFE', 'ITEMS_NOT_READY']) == ('UNDECIDED', 'REVIEW')
-    assert extra_time_status(policy, ['OTHER']) == ('UNDECIDED', 'REVIEW')
-    assert extra_time_status(policy, []) == ('UNDECIDED', 'CHARGED')
-
-
 def test_settings_validate_sort_and_read_the_first_page_saves():
     for bad in [[row('DOCK', 'Dock')], [row('CUSTOM_A', 'Ab')], [row('NO_PROBLEM', 'Fine')], [CUSTOM, {**CUSTOM, 'label': 'Other name'}], [CUSTOM, {**CUSTOM, 'code': 'CUSTOM_B'}], []]:
         with pytest.raises(ValidationError): SettingsData(stop_reasons=bad)
@@ -74,10 +57,10 @@ def test_former_default_names_read_as_todays_names_and_own_names_stay():
     assert DEFAULT.label('NO_PROBLEM') == 'On schedule' and DEFAULT.label('OTHER') == 'Other issue'
 
 
-def test_location_closed_and_failed_attempt_are_failed_stops_the_shipper_pays_for():
+def test_location_closed_and_failed_attempt_are_serious_failed_stops():
     assert [DEFAULT.label(code) for code in ('LOCATION_CLOSED', 'FAILED_ATTEMPT')] == ['Location closed', 'Failed attempt: no one on site']
     for code in ('LOCATION_CLOSED', 'FAILED_ATTEMPT'):
-        assert DEFAULT.serious([code]) is True and extra_time_status(DEFAULT, [code]) == ('SHIPPER', 'CHARGED')
+        assert DEFAULT.serious([code]) is True
         # The stop kind decides which failure it files as.
         assert DEFAULT.issue_kind([code]) == 'FAILED_DELIVERY' and DEFAULT.issue_kind([code], 'DROPOFF') == 'FAILED_DELIVERY'
         assert DEFAULT.issue_kind([code], 'PICKUP') == 'FAILED_PICKUP'

@@ -12,18 +12,13 @@ router = APIRouter(prefix='/api/v1/public/assistant', tags=['Public Dispatra Cha
 PUBLIC_FACTS = '''Dispatra is an AI-powered automated dispatcher, a product of Tingsapp Inc. in British Columbia, Canada.
 Its public headline is "AI that runs your dispatch while keeping you in control". It automates eligible-driver assignment in AUTO
 mode and optimizes routes after assignment, with dispatchers overseeing progress and exceptions.
-It connects order intake, dispatch, routes, driver delivery tracking and proof of delivery.
-Full Workspace (previously AI Dispatch + Workspace and TMS + Smart Dispatching) includes the Dispatra workspace for orders,
-shippers, drivers, vehicles, rate cards, pricing, dispatch and delivery. AI Dispatch (formerly Smart
-Dispatching) is for teams using an external TMS;
-supported integrations depend on the provider and configuration. The public Integrations & API guide
-is at /docs/integrations. Rose Rocket and CartonCloud are in preparation; Truckbase, Tailwind TMS and
-AscendTMS are planned. Samsara supports token testing and account connection only; fleet data imports are not enabled. The other five named connectors are not available to connect yet. Do not claim
-that a listed provider is active. A ready connector lets a dispatcher sign in to the TMS and authorize
-their own company. Dispatra API keys and signed webhooks support custom company integrations; the
-dispatcher configures these in their workspace. Ask the team about compatibility.
-Email intake can read order requests from a configured mailbox. In AUTO mode the dispatch agent assigns
-eligible Ready Orders; MANUAL leaves assignment to a dispatcher. Both optimize routes after assignment.
+It connects loads, dispatch, routes, driver delivery tracking and proof of delivery.
+The Full Workspace includes loads, carriers, brokers, drivers, vehicles, dispatch, delivery and invoices.
+Dispatchers add loads themselves; Dispatra does not read order emails and has no TMS connections, public API
+keys or webhooks. Samsara supports token testing and account connection only; fleet data imports are not
+enabled. Do not claim any other integration is available. Ask the team about compatibility.
+In AUTO mode the dispatch agent assigns eligible Ready loads; MANUAL leaves assignment to a dispatcher.
+Both optimize routes after assignment.
 Drivers follow assigned routes and capture required proof of delivery. Drivers cannot self-assign Orders.
 Free trial availability and duration are configured by Dispatra. When available, the accepted trial
 starts after email verification and needs no credit card. Direct people to /plans for the current
@@ -33,7 +28,7 @@ per month. Do not invent or quote a numeric price; existing company agreements m
 Dispatchers, shippers and drivers sign in at /login. A company creates its shipper and driver accounts.
 For account-specific support, demonstrations, pricing, compatibility or commercial arrangements, email
 contact@dispatra.com. No response time or service guarantee is promised.
-Public pages: /about (About), /how-it-works (workflow), /help (FAQs), /plans, /contact, /docs/integrations (Integrations & API), /terms, /privacy.
+Public pages: /about (About), /how-it-works (workflow), /help (FAQs), /plans, /contact, /terms, /privacy.
 This public chat cannot access any company records, track an Order, see personal account data, reset a
 password, configure a connector, change a plan, book a delivery or perform any operational action.
 Text chat can hand issues requiring our team to a server-managed support ticket and email queue.

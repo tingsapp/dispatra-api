@@ -13,9 +13,9 @@ from app.models import Organization, User
 from app.security import hash_password
 from app.services import audit
 from app.operations.directory import save_driver, save_shipper, save_vehicle
-from app.operations.models import Catalog, RateCard
+from app.operations.models import Catalog
 from app.operations.schemas import Address, DriverData, ShipperData, VehicleData
-from app.operations.seeding import seed_pricing
+from app.operations.seeding import seed_company
 
 DEMO_ID = uuid5(NAMESPACE_URL, 'dispatra:demo-company:v1')
 DISPATCHER_ID = uuid5(DEMO_ID, 'dispatcher')
@@ -73,16 +73,14 @@ def seed_demo(db):
         audit(db, dispatcher, 'demo.provisioned', org.id, org.id)
     if dispatcher.organization_id != org.id or dispatcher.role != 'DISPATCHER':
         raise ValueError('Demo dispatcher identity is inconsistent; nothing was changed.')
-    pricing = seed_pricing(db, dispatcher, org)
-    # Fixed pricing allows demo bookings without a paid road-distance provider.
-    fixed = db.scalar(select(RateCard).where(RateCard.organization_id == org.id, RateCard.code == 'NBH-DIRECT'))
+    pricing = seed_company(db, dispatcher, org)
     vehicle_type = db.scalar(select(Catalog).where(Catalog.organization_id == org.id,
         Catalog.kind == 'VEHICLE_TYPE', Catalog.code == 'veh_1_ton'))
     address = Address(text='123 Demo Street, Vancouver, BC V5Y 1V4, Canada', city='Vancouver',
         province='BC', postal_code='V5Y 1V4')
     shipper = save_shipper(db, dispatcher, ShipperData(name='Demo Shipper', kind='BUSINESS',
         company_name='Demo Shipping Company', email='carrier@example.com', phone='6045550101',
-        warehouse=address, rate_card_id=fixed.id), 'demo-v1-shipper-create')
+        warehouse=address), 'demo-v1-shipper-create')
     vehicle = save_vehicle(db, dispatcher, VehicleData(name='Demo Van', unit_number='DEMO-001',
         parking_address=address.model_copy(update={'latitude': 49.26, 'longitude': -123.11}),
         type_id=vehicle_type.id, plate='DEMO001', province='BC', payload_kg=1000,
@@ -108,7 +106,7 @@ def seed_demo(db):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Provision the demo admin, demo company, accounts, vehicle and pricing; preserve existing edits/passwords.')
+    parser = argparse.ArgumentParser(description='Provision the demo admin, demo company, accounts, vehicle and equipment; preserve existing edits/passwords.')
     parser.add_argument('--credentials-file', type=Path, default=Path('.local/demo-accounts.json'))
     args = parser.parse_args()
     url = os.environ.get('MIGRATION_DATABASE_URL')
@@ -134,7 +132,7 @@ def main():
             print(f'Demo accounts created. Private login details: {args.credentials_file.resolve()}')
         else:
             print('Demo accounts already exist; passwords and profile edits were preserved.')
-    print(f"Demo pricing: {result['pricing']['created']} missing presets added.")
+    print(f"Demo equipment: {result['pricing']['created']} missing presets added.")
 
 
 if __name__ == '__main__':

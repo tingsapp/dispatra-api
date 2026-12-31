@@ -155,13 +155,7 @@ Use `scripts/local-db status` or `scripts/local-db stop` to manage it. This scri
 
 ### Connected TMS and Dispatra API
 
-A dispatcher connects one TMS under Integrations → Connected TMS (API address, key or token, endpoints, field maps, webhook or polling). Credentials and secrets are encrypted with the same server-only `MAILBOX_ENCRYPTION_KEY`; TMS and webhook hosts must resolve to public addresses (`TMS_ALLOW_PRIVATE_HOSTS=true` only for local testing). TMS webhooks post to `/api/v1/companies/{slug}/integrations/tms/events`, signed with HMAC-SHA256 of the body in `X-Signature`. Run the integration worker alongside the API for fleet sync, order polling, order processing, status delivery to the TMS and the company webhook:
-
-```sh
-.venv/bin/python -m app.integrations.worker
-```
-
-The Dispatra API accepts `Authorization: Bearer dsp_…` keys created under Integrations → Dispatra API, limited to the documented order, shipper, driver, vehicle and catalogue endpoints. See [spec.md](spec.md) §14.
+Retired 2026-12-31 (freight-only Dispatra). The tables stay; the code, routes and worker are gone. Production stops `dispatra-intake`, `dispatra-integrations` and `dispatra-connectors` at the next release.
 
 ## Manual workflow
 
@@ -214,9 +208,9 @@ Offline clients retain action UUIDs, expected versions, generation, capture time
 
 Valid completion records `COMPLETED` and the completion time. All required cargo movements, POD and issue resolution checks remain enforced. Dispatcher completion is still audited and explicitly marked on delivery proof. Completion does not reprice an Order or create financial documents. Migration `0028_remove_invoicing` maps existing `INVOICED` Orders to `COMPLETED`, archives old invoices and invoice email records privately, and retires their pending outbox requests. These archives are not available to the API runtime role. Migration `0029_remove_payment_terms` also archives and removes obsolete Shipper payment defaults. Back up the database before migration.
 
-## Quote and delivery-update email
+## Delivery-update email
 
-A dispatcher queues a priced, unexpired prospect Quote with `POST /quotes/{id}/send` and `{ "version": 1, "recipient": "buyer@example.com" }`. Explicit commands require an `Idempotency-Key` and return a delivery record with `PENDING` status. `GET /email-deliveries/{id}` reports `PENDING`, `SENDING`, `SENT`, `FAILED` or `UNKNOWN`. A resend is a new explicit command after the preceding attempt reaches a terminal state. Connected company mailboxes also queue allowed delivery notifications for Shippers with email updates enabled. Completion never queues an invoice email.
+Quotes were retired 2026-12-31; the old text follows for the delivery records. A dispatcher queued a priced, unexpired prospect Quote with `POST /quotes/{id}/send` and `{ "version": 1, "recipient": "buyer@example.com" }`. Explicit commands require an `Idempotency-Key` and return a delivery record with `PENDING` status. `GET /email-deliveries/{id}` reports `PENDING`, `SENDING`, `SENT`, `FAILED` or `UNKNOWN`. A resend is a new explicit command after the preceding attempt reaches a terminal state. Connected company mailboxes also queue allowed delivery notifications for Shippers with email updates enabled. Completion never queues an invoice email.
 
 Configure the private server `SMTP_*` values from `.env.example`, or connect the company mailbox in Settings.
 
@@ -232,15 +226,7 @@ Run the separate delivery worker:
 
 ## Order agent (email intake)
 
-A dispatcher connects one company IMAP mailbox under Settings → Mailbox (host, port 993, username, app password, folder, optional default service). The password is checked by signing in, then stored encrypted with the server-only `MAILBOX_ENCRYPTION_KEY` (a Fernet key; see `.env.example`) and never returned. Mailbox hosts that resolve to private, loopback or other non-public addresses are refused. Run the agent worker alongside the API:
-
-Instead of an app password, a dispatcher may **Sign in with Microsoft** or **Sign in with Google** (needed for most Microsoft 365 mailboxes, which refuse app passwords). The API then reads over IMAP and sends over SMTP with XOAUTH2, keeping the refresh token sealed in the mailbox secret and refreshing access tokens as needed. Set `MICROSOFT_MAIL_CLIENT_ID/SECRET` and/or `GOOGLE_MAIL_CLIENT_ID/SECRET` (see `.env.example`) and `CONNECTOR_PUBLIC_ORIGIN`; register `{origin}/api/v1/mailbox-oauth/callback` as the redirect URI. A revoked sign-in shows as a mailbox sign-in failure until the dispatcher signs in again.
-
-```sh
-.venv/bin/python -m app.intake.worker
-```
-
-Every minute (`--interval`, minimum 15 s; `--once` runs one cycle) it reads new mail read-only (messages stay unread; the first connection starts at the mailbox's current end, so earlier mail is never imported) and stores each Message-ID once. OpenAI (`OPENAI_API_KEY`, model `ORDER_AGENT_MODEL`, default `gpt-5.5`, `store=false`) extracts structured booking facts only; deterministic code then maps units to kg/cm, verifies addresses through Google Geocoding (`GOOGLE_GEOCODING_API_KEY`, falling back to `GOOGLE_ROUTES_API_KEY`; requires `ROUTING_PROVIDER=google` and the Geocoding API enabled) and validates the shared `Booking` schema. An Order is created automatically only when every required fact is present, the sender is an active Shipper's email and the receiving provider's topmost `Authentication-Results` shows DMARC or aligned DKIM pass; the agent then books through `orders.create_order` as that Shipper's own account, recorded as `AGENT`, with source `EMAIL`. Otherwise the email waits for a dispatcher as `NEEDS_REVIEW` (with the exact missing facts), `UNKNOWN_SENDER`, `NOT_AN_ORDER` or `FAILED` (AI errors retry up to three times). Emails that are not Orders yet appear as Draft rows in the dispatcher's Orders list, where they can complete a draft in the normal order form, link an unknown sender to a Shipper, ask the agent to read an email again, or discard it. Logs contain error class names only.
+Retired 2026-12-31 (freight-only Dispatra). The tables stay; the code, routes and worker are gone. Production stops `dispatra-intake`, `dispatra-integrations` and `dispatra-connectors` at the next release.
 
 ## Dispatch agent
 
@@ -329,29 +315,17 @@ This worker sends verification messages only. Temporary SMTP failures retry; unk
 
 ## Named TMS connectors
 
-The dispatcher launch list is Rose Rocket, CartonCloud, Truckbase, Tailwind TMS and AscendTMS. The first two have server-only authentication preparation defaults; the last three are Request setup until implemented. Complete reviewed import profiles, registered vendor credentials and sandbox acceptance remain required before live activation. See [setup and activation instructions](docs/tms-connectors.md). Existing saved legacy connections are preserved.
-
-
-Owner connector administration is available at `/admin/integrations` after migration `0055_connector_management`. Apply the migration before restarting the API and named-connector worker. Admin Integrations is now a read-only connector card overview with connected-dispatcher counts and no tabs or control/request workflow. See [TMS connectors](docs/tms-connectors.md) for visibility, counts, Rose Rocket progress and vendor activation requirements.
+Retired 2026-12-31 (freight-only Dispatra). The tables stay; the code, routes and worker are gone. Production stops `dispatra-intake`, `dispatra-integrations` and `dispatra-connectors` at the next release.
 
 ### Samsara account connection
 
 The dispatcher Samsara connector supports Test connection, then Connect using an API token with **Read Org Information** under **Setup & Administration**. Requests go server-side to the fixed `https://api.samsara.com/me` endpoint. Test does not save the token; Connect verifies again and encrypts it with `MAILBOX_ENCRYPTION_KEY`. Reconnecting cannot replace a different account until disconnect; disconnect clears stored credentials. The connected card can recheck saved account access. This is account verification only: no fleet imports, status writes, worker synchronization or External TMS AUTO eligibility are enabled. An explicit provider pause remains enforced. No provider profile or registered OAuth app is needed for this direct token flow.
 
-### Order-email attachments
-
-The Order agent reads new email bodies together with supported attachments: PDF (including scans), JPEG/PNG/WEBP photos, DOCX, XLSX, CSV/TSV and TXT. Attachments are encrypted at rest and submitted inline to the configured OpenAI Responses extractor with store=False; no public file URLs or downloadable attachment endpoints are created. The existing whole-message limit is 5 MB, with at most five attachments and 4 MB decoded file content. Legacy DOC/XLS, unsupported/corrupt files, Office documents containing embedded images, sheets exceeding 1,000 rows and ambiguous bookings go to Needs review. Valid extracted bookings still use the same sender/shipper checks, address validation, pricing and idempotent Order creation. Previously imported emails cannot recover files that were never stored; resend a new booking email to exercise the new path. Run the existing `python -m app.intake.worker` continuously alongside the API.
-
-On this local workspace, the order-email agent is managed by `dispatra-local-intake.service` in the user systemd session. It loads the existing API `.env` and polls enabled mailboxes without sending test emails.
-
-
-Multiple email bookings are extracted separately, with independent references, stops, cargo, validation, pricing and Order records. Each booking has its own intake/review result. Missing data on one booking does not block valid siblings. Split booking facts and source-message/index metadata are retained; retries validate only that booking and do not re-extract or duplicate already-created siblings. Attachments are stored once on the original intake.
-
 ### Technical agent recovery and AI diagnosis
 
 Apply migration `0060_technical_recovery` before deploying the updated API/worker and generated clients. Run the existing `python -m app.agents.technical_worker` with restricted runtime credentials. Configure `OPENAI_API_KEY` and, when desired, `TECHNICAL_AGENT_MODEL` (default `gpt-6-astra`) and `TECHNICAL_AGENT_REASONING` (default `low`). Secrets remain server-side. The worker makes at most one compact AI assessment per cycle by default (`TECHNICAL_DIAGNOSIS_BUDGET=1`), has no provider retries, and falls back to explicit deterministic rules.
 
-The model diagnoses and recommends; deterministic checks authorize recovery. Automatic actions are expired-session maintenance and verified read-only mailbox reconnection for known transient errors. Browser recovery retries selected safe reads. Risky code/deployment changes, credentials, business writes and uncertain deliveries escalate. Approved Order retries are only marked fixed after their saved terminal outcome is verified. Successful recoveries do not notify the admin. Unresolved company incidents use owner notifications; platform incidents use the admin bell's persistent attention count.
+The model diagnoses and recommends; deterministic checks authorize recovery. The automatic action is expired-session maintenance (mailbox reconnection and Order-agent retries were retired 2026-12-31). Browser recovery retries selected safe reads. Risky code/deployment changes, credentials, business writes and uncertain deliveries escalate. Approved Order retries are only marked fixed after their saved terminal outcome is verified. Successful recoveries do not notify the admin. Unresolved company incidents use owner notifications; platform incidents use the admin bell's persistent attention count.
 
 Measure server recovery using saved technical issue status/automatic/fixed_count and assessments. Browser READ_RECOVERED/READ_RECOVERY_FAILED counters are throttled samples and must not be presented as an exact resolution rate. No 90% result or universal self-repair is claimed. The optional code-repair worker below supports local development and an explicitly configured production installation.
 

@@ -13,7 +13,6 @@ from sqlalchemy import select
 from app.agents.activity import LABELS as EVENT_LABELS, _agent_projection
 from app.agents.models import AgentLog, AgentRun
 from app.dispatch.candidates import blocker, evaluate
-from app.dispatch.geography import company_zones, zone_card, zone_fit
 from app.dispatch.models import DispatchDecision
 from app.dispatch.service import RETRY as DISPATCH_RETRY, resource_changed
 from app.events.models import Event
@@ -167,14 +166,11 @@ def _decision_view(row: DispatchDecision, order_version: int, zone: ZoneInfo) ->
 
 
 RANKING_RULE = ('Recorded order, first wins, the same all day: (1) drivers who arrive within every time window before any '
-    'who would arrive late (late ones only when no one is on time, least late first); (2) zone fit - a return load (the driver '
-    'delivers in the Order\'s pickup zone and the Order drops off where the vehicle parks), then both zones (the Route already '
-    'delivers in the drop-off zone and the pickup is in the driver\'s zones; for a free driver, both where the vehicle parks or '
-    'the driver is), then one zone, then none (a Route delivering to other zones ranks after a free driver); (3) a Route heading the Order\'s way, then no Route, then Routes heading across or away; (4) joining an '
+    'who would arrive late (late ones only when no one is on time, least late first); (2) spreading work to a free driver when '
+    'the company asks for it; (3) a Route heading the Order\'s way, then no Route, then Routes heading across or away; (4) joining an '
     'existing route that adds no more time than a new route; (5) lowest score (added driving including the trip to the pickup, '
-    'wait time, delivery-area grouping, workload, vehicle type fit). Zones come from the Order\'s Zone Rate Card, else the '
-    'company\'s default Zone Rate Card, for every pricing method. Start positions use live GPS under 2 minutes old, otherwise '
-    'the vehicle parking address. Decisions saved before 2026-12-11 ranked a morning zone by parking address only.')
+    'wait time, delivery-area grouping, workload, vehicle type fit). Start positions use live GPS under 2 minutes old, otherwise '
+    'the vehicle parking address. Decisions saved before 2026-12-31 also ranked by pricing zone fit, which is retired.')
 
 
 ZONE_FIT_TEXT = {'RETURN_LOAD': 'return load home', 'BOTH': 'pickup and drop-off zones', 'ONE': 'one of the order zones',
@@ -417,21 +413,13 @@ def _order_cargo_and_pricing(order, observed: datetime, zone: ZoneInfo) -> tuple
     }
     if facts.get('internal_notes'): cargo['internal_notes'] = str(facts['internal_notes'])[:240]
     ctx = pricing.get('context') or {}
-    expires = pricing.get('expires_at')
-    expired, expires_text = False, None
-    if expires:
-        try:
-            exp_dt = datetime.fromisoformat(expires)
-            expired, expires_text = exp_dt < observed, format_local(exp_dt, zone)
-        except ValueError: pass
     lines = [{'label': l.get('label') or l.get('kind'), 'amount': l.get('amount')} for l in (pricing.get('lines') or [])[:10] if isinstance(l, dict)]
     price_info = {
         'status': pricing.get('status'), 'review_reason': pricing.get('review_reason'),
         'currency': pricing.get('currency'), 'total': pricing.get('total'),
         'method': pricing.get('method'), 'rate_card': (ctx.get('card') or {}).get('name'),
         'service': (ctx.get('service') or {}).get('name'),
-        'expires_at': expires_text, 'quote_expired': expired,
-        'charge_lines': lines, 'extra_time': pricing.get('extra_time'),
+        'charge_lines': lines,
     }
     return cargo, price_info
 
@@ -494,10 +482,6 @@ def diagnose_order(db, actor, order, observed: datetime, *, config: SettingsData
         db.scalar(select(Driver.name).where(Driver.organization_id == org, Driver.id == facts['preferred_driver_id']))
         if db is not None and facts.get('preferred_driver_id') else None
     )
-    pickup_zone, dropoff_zones = None, []
-    if db is not None and order.status == 'NEW':
-        try: _, pickup_zone, dropoff_zones = zone_fit(zone_card(order, company_zones(db, org)), order, None, None, [])
-        except Exception: pass
 
     cargo, price_info = _order_cargo_and_pricing(order, observed, zone)
     report = {
@@ -513,7 +497,6 @@ def diagnose_order(db, actor, order, observed: datetime, *, config: SettingsData
             'standing_driver': standing.get('name') if isinstance(standing, dict) else None,
             'preferred_driver': preferred_name, 'load_size': facts.get('load_size'),
             'dangerous_goods': any(item.get('dangerous_goods') for item in facts.get('items', ())),
-            'pickup_zone': pickup_zone, 'dropoff_zones': dropoff_zones,
         },
         'problems': _order_problems(db, org, order, zone, observed),
         'recent_events': _recent_events(db, org, order.id, zone),

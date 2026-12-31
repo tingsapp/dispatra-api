@@ -8,7 +8,7 @@ from urllib.request import urlopen
 from .policy import UnsafeRepair
 from .workspace import atomic_write, digest, files
 
-SERVICES = {'api': ('dispatra-local-api.service', 'dispatra-local-intake.service', 'dispatra-local-operational.service'),
+SERVICES = {'api': ('dispatra-local-api.service', 'dispatra-local-operational.service'),
     'client': ('dispatra-local-client.service',)}
 HEALTH = {'api': 'http://127.0.0.1:8000/ready', 'client': 'http://127.0.0.1:3000/'}
 

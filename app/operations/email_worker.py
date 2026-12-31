@@ -1,4 +1,5 @@
-"""Separate transactional-outbox worker for quote emails and Shipper order-update emails.
+"""Separate transactional-outbox worker for order-update emails; it also sends finished weeks' fee invoices for companies
+that turned on automatic sending (`send_fee_invoices`, every 10 minutes).
 
 Each company's mail goes out through its own connected mailbox (same account as the Order agent reads),
 else through the platform `SMTP_*` account.
@@ -46,7 +47,9 @@ def _transition(db, event, status, error_code=None):
     row.version += 1
     if status == 'SENT': row.sent_at = now()
     if status in {'SENT', 'FAILED', 'UNKNOWN'}:
-        actor = db.get(User, row.requested_by)
+        from app.dispatch.service import AgentDispatcher
+        # Automatic sends (carrier invoices) have no requesting user.
+        actor = db.get(User, row.requested_by) if row.requested_by else AgentDispatcher(row.organization_id)
         audit(db, actor, 'email.' + status.lower(), row.id, row.organization_id, 'SYSTEM')
     return row
 
@@ -79,6 +82,11 @@ def process_event(organization_id: UUID, event_id: UUID, worker_id: str):
             outbox.acknowledge(db, organization_id, event_id, worker_id)
             return
         account = company_account(db, organization_id)
+        if (row.order_id or row.fee_invoice_id) and account is None:
+            # Carrier and fee invoices go out only from the company's own mailbox, never the platform address.
+            _transition(db, event, 'FAILED', 'NO_COMPANY_MAILBOX')
+            outbox.acknowledge(db, organization_id, event_id, worker_id)
+            return
         _transition(db, event, 'SENDING')
         # Snapshot the exact message before releasing the transaction.
         message = row
@@ -111,7 +119,35 @@ def process_event(organization_id: UUID, event_id: UUID, worker_id: str):
             outbox.acknowledge(db, organization_id, event_id, worker_id)
 
 
+FEE_INVOICE_INTERVAL = 600
+_last_fee_invoices = 0.0
+
+
+def send_fee_invoices() -> int:
+    """Sends finished weeks for every active company with `fee_invoice_auto_send` on; one company's failure skips only it."""
+    from app.dispatch.service import AgentDispatcher
+    from . import fee_invoices
+    from .models import Settings
+    with Session(engine) as db, db.begin():
+        context(db, platform=True)
+        companies = db.scalars(select(Settings.organization_id).join(Organization, Organization.id == Settings.organization_id).where(
+            Organization.active.is_(True), Settings.data['fee_invoice_auto_send'].astext == 'true')).all()
+    sent = 0
+    for organization_id in companies:
+        try:
+            with Session(engine) as db, db.begin():
+                context(db, organization_id)
+                sent += fee_invoices.auto_send(db, AgentDispatcher(organization_id))
+        except Exception as exc:
+            print(f'Fee invoice auto-send error: {type(exc).__name__}', flush=True)
+    return sent
+
+
 def poll_once(worker_id: str, limit: int = 25):
+    global _last_fee_invoices
+    if time.monotonic() - _last_fee_invoices >= FEE_INVOICE_INTERVAL:
+        _last_fee_invoices = time.monotonic()
+        send_fee_invoices()
     from app.support.worker import poll_once as support_mail
     processed = support_mail(limit)
     for organization_id in pending_companies():

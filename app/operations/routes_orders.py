@@ -7,14 +7,14 @@ from sqlalchemy import select
 from app import auth
 from app.models import User
 from app.routes import DB, OperationKey
-from . import orders, dispatch, quotes, issues, queries, mail, fee_invoices
+from . import orders, dispatch, issues, queries, fee_invoices
 from .common import record, settings
-from .models import Order, Route, Quote, Issue, Shipper, Catalog, EmailDelivery
-from .schemas import (OrderCompletion, ProgressUpdateView, Booking, OrderUpdate, OrderView, PriceView, QuoteView, Assignment,
-    AssignmentView, RouteView, RouteCommand, Version, IssueInput, IssueView, IssueResolve, CatalogView, DeliveryProofView, BookingPreferences, BookingDriverView, RoadPathView, QuoteSend, EmailDeliveryView, TrackingView, ExtraTimeDecision, PaperUpdate,
-    FeeInvoiceView, FeeInvoiceCreate, FeeInvoicePaid)
+from .models import Order, Route, Issue, Shipper, Catalog, EmailDelivery
+from .schemas import (OrderCompletion, ProgressUpdateView, Booking, OrderUpdate, OrderView, Assignment,
+    AssignmentView, RouteView, RouteCommand, Version, IssueInput, IssueView, IssueResolve, CatalogView, DeliveryProofView, BookingPreferences, BookingDriverView, RoadPathView, EmailDeliveryView, TrackingView, PaperUpdate,
+    FeeInvoiceView, FeeInvoiceCreate, FeeInvoicePaid, LoadPaperInput, LoadPaperView, CarrierInvoiceView, PaperKind)
 
-router = APIRouter(prefix='/api/v1/companies/{slug}', tags=['Orders, quotes and delivery'])
+router = APIRouter(prefix='/api/v1/companies/{slug}', tags=['Orders and delivery'])
 
 
 def booking_actor(user: User = Depends(auth.company_user)):
@@ -22,38 +22,10 @@ def booking_actor(user: User = Depends(auth.company_user)):
     return user
 
 
-@router.get('/booking-options', response_model=list[CatalogView])
-def options(slug: str, db: DB, user: User = Depends(booking_actor)):
-    return db.scalars(select(Catalog).where(Catalog.organization_id == user.organization_id, Catalog.active.is_(True)).order_by(Catalog.kind,Catalog.code)).all()
-
-
 @router.get('/booking-drivers', response_model=list[BookingDriverView])
 def booking_drivers(slug: str, db: DB, user: User = Depends(booking_actor)):
     """Drivers a booking may request. Names only: no contact, location, duty or payout details."""
     return orders.bookable_drivers(db, user)
-
-
-@router.post('/pricing/preview', response_model=PriceView)
-def preview(slug: str, data: Booking, db: DB, user: User = Depends(booking_actor)):
-    booking = orders.authorized_booking(user,data,prospect=user.role == 'DISPATCHER')
-    result = orders.price_or_review(db,user,booking)
-    if user.role == 'SHIPPER': result = {**result,'context':{}}
-    return result
-
-
-@router.post('/quotes', response_model=QuoteView, status_code=201)
-def quote(slug: str, data: Booking, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    return quotes.create_quote(db,user,data,idempotency_key)
-
-
-@router.get('/quotes/{identity}', response_model=QuoteView)
-def get_quote(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
-    return record(db,Quote,user,identity)
-
-
-@router.post('/quotes/{identity}/send', response_model=EmailDeliveryView, status_code=202)
-def send_quote(slug: str, identity: UUID, data: QuoteSend, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    return mail.send_quote(db, user, identity, data, idempotency_key)
 
 
 @router.post('/orders', response_model=OrderView, status_code=201)
@@ -114,6 +86,51 @@ def mark_paper(slug: str, identity: UUID, data: PaperUpdate, db: DB, idempotency
     return orders.mark_paper(db,user,identity,data,idempotency_key)
 
 
+@router.get('/orders/{identity}/paper-files', response_model=list[LoadPaperView])
+def list_paper_files(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
+    from . import load_papers
+    return load_papers.list_papers(db, user, identity)
+
+
+@router.post('/orders/{identity}/paper-files', response_model=OrderView)
+def upload_paper_file(slug: str, identity: UUID, data: LoadPaperInput, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Upload a load's rate con, BOL or POD (PDF, JPG or PNG, up to 5 MB): marks it received. The POD may send the carrier invoice."""
+    from . import load_papers
+    return load_papers.upload(db, user, identity, data, idempotency_key)
+
+
+@router.get('/orders/{identity}/paper-files/{paper}')
+def paper_file(slug: str, identity: UUID, paper: PaperKind, db: DB, user: User = Depends(auth.dispatcher)):
+    """The paper file itself, shown inline in the browser."""
+    import base64
+    from . import load_papers
+    row = load_papers.paper_file(db, user, identity, paper)
+    name = ''.join(char for char in row.file_name if char.isalnum() or char in ' .-_')[:120] or 'paper'
+    return Response(base64.b64decode(row.content), media_type=row.media_type,
+        headers={'Content-Disposition': f'inline; filename="{name}"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@router.get('/orders/{identity}/carrier-invoice', response_model=CarrierInvoiceView)
+def carrier_invoice(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
+    from . import carrier_invoices
+    return carrier_invoices.view(db, user, orders.visible_order(db, user, identity))
+
+
+@router.get('/orders/{identity}/carrier-invoice/pdf')
+def carrier_invoice_pdf(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
+    from . import carrier_invoices
+    order = orders.visible_order(db, user, identity)
+    return Response(carrier_invoices.invoice_pdf(db, user, order), media_type='application/pdf',
+        headers={'Content-Disposition': f'inline; filename="Invoice-{order.number}.pdf"', 'Cache-Control': 'private, no-store'})
+
+
+@router.post('/orders/{identity}/carrier-invoice/send', response_model=CarrierInvoiceView)
+def send_carrier_invoice(slug: str, identity: UUID, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Email the carrier's invoice with the load's papers to the broker or factoring company, from the company mailbox."""
+    from . import carrier_invoices
+    return carrier_invoices.send(db, user, identity, idempotency_key)
+
+
 @router.get('/fee-invoices', response_model=list[FeeInvoiceView])
 def list_fee_invoices(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
     """Sent and paid fee invoices, plus drafts worked out from delivered loads not invoiced yet."""
@@ -122,13 +139,27 @@ def list_fee_invoices(slug: str, db: DB, user: User = Depends(auth.dispatcher)):
 
 @router.post('/fee-invoices', response_model=FeeInvoiceView)
 def send_fee_invoice(slug: str, data: FeeInvoiceCreate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    """Freeze a finished week's draft for one carrier as a sent invoice."""
+    """Freeze a finished week's draft for one carrier as a sent invoice and email it, with its PDF, from the company mailbox."""
     return fee_invoices.send_invoice(db,user,data,idempotency_key)
 
 
 @router.post('/fee-invoices/{identity}/paid', response_model=FeeInvoiceView)
 def mark_fee_invoice_paid(slug: str, identity: UUID, data: FeeInvoicePaid, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
     return fee_invoices.mark_paid(db,user,identity,data,idempotency_key)
+
+
+@router.post('/fee-invoices/{identity}/email', response_model=FeeInvoiceView)
+def email_fee_invoice(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Email a sent invoice to the carrier again after its email failed."""
+    return fee_invoices.resend(db,user,identity,data,idempotency_key)
+
+
+@router.get('/fee-invoices/{identity}/pdf')
+def fee_invoice_pdf(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
+    """The invoice as the carrier receives it."""
+    from fastapi.responses import Response
+    invoice, content = fee_invoices.invoice_pdf(db, user, identity)
+    return Response(content, media_type='application/pdf', headers={'Content-Disposition': f'inline; filename="Fee-invoice-{invoice.number}.pdf"', 'Cache-Control': 'private, no-store'})
 
 
 @router.delete('/fee-invoices/{identity}', response_model=dict)
@@ -155,13 +186,6 @@ def restore(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: O
 @router.post('/orders/{identity}/complete', response_model=OrderView)
 def complete(slug: str, identity: UUID, data: OrderCompletion, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
     return orders.complete_order(db,user,identity,data,idempotency_key)
-
-
-@router.post('/orders/{identity}/extra-time', response_model=OrderView)
-def extra_time(slug: str, identity: UUID, data: ExtraTimeDecision, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    """Waive or charge one stop's Extra time on a completed Order."""
-    from .pricing import decide_extra_time
-    return decide_extra_time(db,user,identity,data,idempotency_key)
 
 
 @router.post('/orders/{identity}/assign', response_model=AssignmentView)
@@ -287,13 +311,6 @@ def progress_updates(slug: str, identity: UUID, db: DB, user: User = Depends(aut
         result.append({'id':row.id,'kind':'REPORT','at':row.created_at,**place(row.stop_id),'prompt':'','status':'RESOLVED' if row.resolved else 'OPEN',
             **said(reasons),'notes':notes,'photo_ids':row.photo_ids or [],'resolution':row.resolution if row.resolved else ''})
     return sorted(result,key=lambda r:r['at'],reverse=True)
-
-
-@router.get('/quotes', response_model=list[QuoteView])
-def list_quotes(slug: str, db: DB, after: UUID | None = None, limit: int = Query(50,ge=1,le=200), user: User = Depends(auth.dispatcher)):
-    query = select(Quote).where(Quote.organization_id == user.organization_id).order_by(Quote.id).limit(limit)
-    if after: query = query.where(Quote.id > after)
-    return db.scalars(query).all()
 
 
 @router.get('/booking-preferences', response_model=BookingPreferences)

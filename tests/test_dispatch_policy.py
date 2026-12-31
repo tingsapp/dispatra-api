@@ -85,11 +85,9 @@ def test_spread_work_puts_a_free_driver_before_a_same_way_route():
     assert ordered([candidate('merge',0.1,36,1,heading_match='SAME'),idle])[0]['driver_id']=='merge'
 
 
-def test_spread_work_never_beats_on_time_or_zone_fit():
+def test_spread_work_never_beats_on_time():
     late=candidate('late',30,40,late_minutes=12);busy=candidate('busy',0.1,36,1,spread_tier=1)
     assert ordered([late,busy])[0] is busy
-    other=candidate('other',8.6,10,zone_fit='NONE');zoned=candidate('zoned',0.1,36,1,zone_fit='BOTH',spread_tier=1)
-    assert ordered([other,zoned])[0] is zoned
 
 
 def test_rule_summary_names_spread_work_only_when_it_ranked(monkeypatch):

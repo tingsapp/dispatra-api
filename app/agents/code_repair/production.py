@@ -9,10 +9,10 @@ from uuid import UUID
 from .install import LocalInstaller
 from .policy import UnsafeRepair
 
-SERVICES = ('dispatra-api.service', 'dispatra-intake.service', 'dispatra-dispatch.service',
+# The intake, integrations and connectors workers were retired 2026-12-31.
+SERVICES = ('dispatra-api.service', 'dispatra-dispatch.service',
     'dispatra-operational.service', 'dispatra-technical.service', 'dispatra-email.service',
-    'dispatra-verification.service', 'dispatra-integrations.service', 'dispatra-connectors.service',
-    'dispatra-push.service', 'dispatra-company-billing.service')
+    'dispatra-verification.service', 'dispatra-push.service', 'dispatra-company-billing.service')
 CONTROL = '/usr/local/libexec/dispatra-repair-control'
 RELEASES = Path('/opt/dispatra/repair-releases')
 CURRENT_WEB = Path('/opt/dispatra/web')

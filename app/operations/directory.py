@@ -7,13 +7,13 @@ from sqlalchemy import select, delete, func
 from app.models import User, LoginSession, Organization, now
 from app.security import hash_password
 from app.services import audit
-from .models import Catalog, RateCard, Shipper, ShipperRateCard, Driver, Vehicle, Route, Settings, DutySession
+from .models import Catalog, Shipper, Driver, Vehicle, Route, Settings, DutySession
 from .identifiers import issue_number, vehicle_number
-from .schemas import SettingsView, CatalogView, RateView
+from .schemas import SettingsView, CatalogView
 from .common import record, version, company_lock, command, changed, dump, settings, operational_shipper, located
 
 # Older clients omit these lists; keep the saved values instead of resetting them to defaults.
-PRESERVED_WHEN_OMITTED = ('work_hours', 'holidays', 'spread_work', 'dispatch_fee_percent', 'invoice_week_ends', 'invoice_due_days')
+PRESERVED_WHEN_OMITTED = ('work_hours', 'holidays', 'spread_work', 'dispatch_fee_percent', 'invoice_week_ends', 'invoice_due_days', 'fee_invoice_auto_send', 'carrier_invoice_auto_send')
 
 
 def save_settings(db, actor, data, key):
@@ -21,23 +21,7 @@ def save_settings(db, actor, data, key):
         company_lock(db, actor)
         row, _ = settings(db, actor)
         version(row, data.version)
-        if data.data.default_service_id:
-            service = db.get(Catalog, data.data.default_service_id)
-            if service is None or service.organization_id != actor.organization_id or service.kind != 'SERVICE' or not service.active:
-                raise HTTPException(422, 'Choose an active service level as the default.')
-        if data.data.default_package_type_id:
-            package = db.get(Catalog, data.data.default_package_type_id)
-            if package is None or package.organization_id != actor.organization_id or package.kind != 'PACKAGE_TYPE' or not package.active:
-                raise HTTPException(422, 'Choose an active package type as the default.')
         values = data.data.model_dump(mode='json')
-        if 'tms_workspace' not in data.data.model_fields_set:
-            values['tms_workspace'] = row.data.get('tms_workspace', False)
-        if values['dispatch_mode'] == 'AUTO' and row.data.get('dispatch_mode', 'MANUAL') != 'AUTO' and values['tms_workspace']:
-            from .dispatch_mode import require_connected_tms
-            require_connected_tms(db, actor)
-        if 'tms_workspace' in data.data.model_fields_set:
-            from .tms_pricing import apply_workspace_rate
-            apply_workspace_rate(db, actor, row, values['tms_workspace'])
         for field in PRESERVED_WHEN_OMITTED:
             if field not in data.data.model_fields_set and field in row.data:
                 values[field] = row.data[field]
@@ -46,135 +30,33 @@ def save_settings(db, actor, data, key):
         changed(db, actor, row, 'settings.updated')
         return SettingsView.model_validate(row).model_dump(mode='json')
     payload = data.model_dump(mode='json')
-    if 'tms_workspace' not in data.data.model_fields_set: payload['data'].pop('tms_workspace')
     for field in PRESERVED_WHEN_OMITTED:
         if field not in data.data.model_fields_set: payload['data'].pop(field)
     return command(db, actor, key, 'settings', payload, run)
 
 
+EQUIPMENT_MANAGED = 'Equipment types are one Dispatra list now. Pick from it; write to support to add a type.'
+
+
 def save_catalog(db, actor, data, key, identity=None):
-    def run():
-        company_lock(db, actor)
-        row = record(db, Catalog, actor, identity, True) if identity else None
-        if row:
-            version(row, data.version)
-            if not row.active: raise HTTPException(409, 'Deleted catalogue entry cannot be edited.')
-        kind = row.kind if row else data.kind
-        values = data.data.model_dump(mode='json')
-        if 'road_profile' not in data.data.model_fields_set:
-            values.pop('road_profile', None)
-            if row and 'road_profile' in row.data: values['road_profile'] = row.data['road_profile']
-        # Clients that do not send load sizes keep the saved ones.
-        if 'load_sizes' not in data.data.model_fields_set and row and 'load_sizes' in row.data: values['load_sizes'] = row.data['load_sizes']
-        if kind == 'VEHICLE_TYPE' and not values.get('road_profile'):
-            raise HTTPException(422, 'Enter outside length, width, height and loaded weight.')
-        if values.get('road_profile') and kind != 'VEHICLE_TYPE':
-            raise HTTPException(422, 'Truck routing measurements belong to a Vehicle Type.')
-        if values.get('road_profile'):
-            gross = values['road_profile']['gross_weight_kg']
-            payloads = db.scalars(select(Vehicle.data['payload_kg'].astext).where(
-                Vehicle.organization_id == actor.organization_id, Vehicle.type_id == identity,
-                Vehicle.archived_at.is_(None))).all() if identity else []
-            from decimal import Decimal
-            if any(Decimal(payload) > gross for payload in payloads) or (values.get('payload_kg') and Decimal(values['payload_kg']) > gross):
-                raise HTTPException(422, 'Loaded weight must cover this type’s vehicle payloads.')
-        if row:
-            profile_changed = values.get('road_profile') != row.data.get('road_profile')
-            legacy_disabled = 'road_profile' in values and 'road_profile' not in row.data
-            if profile_changed or legacy_disabled:
-                active = select(Route.id).join(Vehicle, (Vehicle.id == Route.vehicle_id) &
-                    (Vehicle.organization_id == Route.organization_id)).where(Route.organization_id == actor.organization_id,
-                    Vehicle.organization_id == actor.organization_id, Vehicle.type_id == row.id,
-                    Route.status.in_(['PLANNED', 'IN_PROGRESS']))
-                if not profile_changed:
-                    active = active.where(Vehicle.data['road_profile'].astext.is_not(None))
-                if db.scalar(active.limit(1)):
-                    from .travel import dispatch_provider
-                    # Initial setup does not replace an existing truck profile or rebuild a Google-planned trip.
-                    first_setup = (not row.data.get('road_profile') and bool(values.get('road_profile'))
-                        and dispatch_provider() not in {'tomtom', 'openrouteservice'}
-                        and not db.scalar(active.where(Vehicle.data['road_profile'].astext.is_not(None)).limit(1)))
-                    if not first_setup:
-                        raise HTTPException(409, 'Vehicles of this type are on active routes. Finish them before changing sizes.')
-        if row:
-            row.data = values
-            changed(db, actor, row, 'catalog.updated')
-        else:
-            row = Catalog(organization_id=actor.organization_id, kind=kind, code=data.code, data=values)
-            db.add(row); db.flush()
-            audit(db, actor, 'catalog.created', row.id, actor.organization_id)
-        return CatalogView.model_validate(row).model_dump(mode='json')
-    payload = data.model_dump(mode='json')
-    if 'road_profile' not in data.data.model_fields_set: payload['data'].pop('road_profile', None)
-    return command(db, actor, key, 'catalog:' + str(identity or 'new'), payload, run)
-
-
-def save_rate(db, actor, data, key, identity=None):
-    def run():
-        company_lock(db, actor)
-        if data.is_default and not getattr(data, 'active', True): raise HTTPException(422, 'Default rate card must be active.')
-        if data.is_default:
-            for old in db.scalars(select(RateCard).where(RateCard.organization_id == actor.organization_id, RateCard.is_default.is_(True))):
-                if old.id != identity:
-                    old.is_default = False
-                    changed(db, actor, old, 'rate.default_removed')
-        if identity:
-            row = record(db, RateCard, actor, identity, True)
-            version(row, data.version)
-            if not row.active: raise HTTPException(409, 'Archived Rate Card cannot be edited.')
-            row.data = data.data.model_dump(mode='json')
-            row.is_default, row.active = data.is_default, data.active
-            changed(db, actor, row, 'rate.updated')
-        else:
-            row = RateCard(organization_id=actor.organization_id, code=data.code, is_default=data.is_default, data=data.data.model_dump(mode='json'))
-            db.add(row); db.flush()
-            audit(db, actor, 'rate.created', row.id, actor.organization_id)
-        return RateView.model_validate(row).model_dump(mode='json')
-    return command(db, actor, key, 'rate:' + str(identity or 'new'), data.model_dump(mode='json'), run)
+    """Equipment is the only catalogue kind, and the platform owner manages it (2026-12-31): companies only pick from it."""
+    raise HTTPException(403, EQUIPMENT_MANAGED)
 
 
 def remove_catalog(db, actor, identity, data, key):
-    def run():
-        row = record(db, Catalog, actor, identity, True)
-        version(row, data.version)
-        if str(row.id) == str(settings(db, actor)[1].default_service_id):
-            raise HTTPException(409, 'Set another service level as Default before deleting this one.')
-        if str(row.id) == str(settings(db, actor)[1].default_package_type_id):
-            raise HTTPException(409, 'Set another package type as Default before deleting this one.')
-        row.active = False
-        changed(db, actor, row, 'catalog.deleted')
-        return {'id': str(row.id), 'version': row.version}
-    return command(db, actor, key, 'catalog-delete:' + str(identity), data.model_dump(), run)
-
-
-def default_rate(db, actor):
-    return db.scalar(select(RateCard).where(RateCard.organization_id == actor.organization_id, RateCard.is_default.is_(True), RateCard.active.is_(True)))
-
-
-def shipper_rate_ids(db, actor, row):
-    """Attached Rate Cards in the dispatcher's order; older rows without links fall back to the single card."""
-    ids = db.scalars(select(ShipperRateCard.rate_card_id).where(ShipperRateCard.organization_id == actor.organization_id,
-        ShipperRateCard.shipper_id == row.id).order_by(ShipperRateCard.position)).all()
-    return list(ids) or ([row.rate_card_id] if row.rate_card_id else [])
+    raise HTTPException(403, EQUIPMENT_MANAGED)
 
 
 def shipper_view(db, actor, row):
-    """`rate_card_name` is the Shipper's first (default) attached card, else the company Default.
-    `rate_card_ids`/`rate_card_names` list every attached card in order; Orders use the one for their load size."""
-    card = record(db, RateCard, actor, row.rate_card_id) if row.rate_card_id else default_rate(db, actor)
-    ids = shipper_rate_ids(db, actor, row)
-    rates = {rate.id: rate.data for rate in db.scalars(select(RateCard).where(
-        RateCard.organization_id == actor.organization_id, RateCard.id.in_(ids)))} if ids else {}
+    """A carrier (Shipper account) with its standing driver's name."""
     from .orders import company_scope
     driver_name = None
     if row.assigned_driver_id:
         with company_scope(db, actor):
             driver_name = db.scalar(select(Driver.name).where(Driver.organization_id == actor.organization_id,
                 Driver.id == row.assigned_driver_id))
-    return jsonable_encoder({**{k: v for k, v in dump(row).items() if k not in {'contact_name', 'address'}},
-        'rate_card_name': card.data['name'] if card else None, 'rate_card_ids': ids,
-        'rate_card_names': [rates[identity]['name'] for identity in ids if identity in rates],
-        'rate_card_load_sizes': [rates[identity].get('load_size', 'LTL') for identity in ids if identity in rates], 'assigned_driver_name': driver_name})
+    return jsonable_encoder({**{k: v for k, v in dump(row).items() if k not in {'contact_name', 'address', 'rate_card_id', 'discount'}},
+        'assigned_driver_name': driver_name})
 
 
 def save_shipper(db, actor, data, key, identity=None):
@@ -216,8 +98,6 @@ def save_shipper(db, actor, data, key, identity=None):
         if payload.warehouse: row.warehouse, customer.address = payload.warehouse.model_dump(mode='json'), payload.warehouse.text
         elif not identity: row.warehouse, customer.address = {}, ''
         row.kind, row.company_name = payload.kind, payload.company_name
-        row.discount = payload.discount.model_dump(mode='json')
-        attach_rates(db, actor, row, chosen_rates(db, actor, row, payload, identity))
         row.instructions, row.email_updates = payload.instructions, payload.email_updates
         # Older clients omit the freight profile; the saved one stays.
         if payload.freight is not None: row.freight = payload.freight.model_dump(mode='json')
@@ -231,47 +111,10 @@ def save_shipper(db, actor, data, key, identity=None):
         return shipper_view(db, actor, row)
     values = data.model_dump(mode='json')
     payload = data.data if identity else data
-    for field in ('assigned_driver_id', 'rate_card_ids'):
+    for field in ('assigned_driver_id',):
         if field not in payload.model_fields_set: (values['data'] if identity else values).pop(field, None)
     result = command(db, actor, key, 'shipper:' + str(identity or 'new'), values, run)
     return {**result, 'initial_password': password}
-
-
-LOAD_SIZE_LABELS = {'FTL': 'Full truckload (FTL)', 'LTL': 'Less than truckload (LTL)', 'SMALL_PARCEL': 'Small parcel'}
-
-
-def chosen_rates(db, actor, row, payload, identity):
-    """Ordered, de-duplicated Rate Cards for a save, default card first, at most one per load size. A legacy single-card
-    write that keeps the default card keeps the rest."""
-    if payload.rate_card_ids is not None:
-        ids = list(dict.fromkeys(payload.rate_card_ids))
-        if payload.rate_card_id:
-            if payload.rate_card_id not in ids: raise HTTPException(422, 'Choose the default from the attached Rate Cards.')
-            ids = [payload.rate_card_id] + [card for card in ids if card != payload.rate_card_id]
-    elif payload.rate_card_id and identity and payload.rate_card_id == row.rate_card_id: ids = shipper_rate_ids(db, actor, row)
-    else: ids = [payload.rate_card_id] if payload.rate_card_id else []
-    sizes = {}
-    for card in ids:
-        rate = record(db, RateCard, actor, card)
-        if not rate.active: raise HTTPException(422, 'Choose active Rate Cards.')
-        size = rate.data.get('load_size', 'LTL')
-        if size in sizes: raise HTTPException(422, f"{sizes[size]} and {rate.data['name']} are both for {LOAD_SIZE_LABELS[size]}. Attach one card per load size.")
-        sizes[size] = rate.data['name']
-    # Every shipper carries a Rate Card; without a choice it is the company Default at save time.
-    if not ids:
-        default = default_rate(db, actor)
-        ids = [default.id] if default else []
-    return ids
-
-
-def attach_rates(db, actor, row, ids):
-    """The first (default) card mirrors `rate_card_id`; the link rows keep the full ordered list. Orders use the
-    attached card for their load size (`pricing.rate_card`)."""
-    row.rate_card_id = ids[0] if ids else None
-    db.flush()
-    db.execute(delete(ShipperRateCard).where(ShipperRateCard.organization_id == actor.organization_id, ShipperRateCard.shipper_id == row.id))
-    db.add_all(ShipperRateCard(organization_id=actor.organization_id, shipper_id=row.id, rate_card_id=card, position=index)
-        for index, card in enumerate(ids))
 
 
 def in_use(db, actor, field, identity):
@@ -293,9 +136,14 @@ def save_vehicle(db, actor, data, key, identity=None):
         company_lock(db, actor)
         payload = data.data if identity else data
         vehicle_type = record(db, Catalog, actor, payload.type_id)
-        if vehicle_type.kind != 'VEHICLE_TYPE' or not vehicle_type.active: raise HTTPException(422, 'Choose an active vehicle type.')
+        kept = False
         if identity:
             row = record(db, Vehicle, actor, identity, True); version(row, data.version)
+            kept = row.type_id == payload.type_id
+        # New picks come from the platform list; a truck may keep an older company type it already has.
+        if not kept and (vehicle_type.kind != 'VEHICLE_TYPE' or not vehicle_type.active or vehicle_type.code not in platform_codes(db, actor)):
+            raise HTTPException(422, 'Choose equipment from the list.')
+        if identity:
             if actor.role == 'SHIPPER' and row.carrier_id != actor.shipper_id: raise HTTPException(404, 'Vehicle not found.')
             if row.archived_at: raise HTTPException(409, 'Archived Vehicle cannot be edited.')
             if in_use(db, actor, 'vehicle_id', identity): raise HTTPException(409, 'Vehicle has an active Route; finish or cancel it before editing.')
@@ -498,6 +346,20 @@ def carrier_save(db, actor, model, data, key, identity=None):
         return (save_driver if model is Driver else save_vehicle)(db, actor, data, key, identity)
 
 
+def platform_codes(db, actor) -> set[str]:
+    from app.platform.equipment import sync
+    return sync(db, actor.organization_id)
+
+
+def company_catalog(db, actor, rows):
+    """Catalogue rows marked with whether they are on the platform equipment list (only those are offered)."""
+    codes = platform_codes(db, actor)
+    return [{**CatalogView.model_validate(row).model_dump(mode='json'), 'platform': row.code in codes} for row in rows]
+
+
 def carrier_vehicle_types(db, actor):
-    return [{'id': row.id, 'name': row.data.get('name', '')} for row in db.scalars(select(Catalog).where(
+    from .orders import company_scope
+    with company_scope(db, actor): codes = platform_codes(db, actor)  # the copy writes company catalogue rows
+    # Every active type names the carrier's trucks; only `offered` ones (the platform list) can be picked.
+    return [{'id': row.id, 'name': row.data.get('name', ''), 'offered': row.code in codes} for row in db.scalars(select(Catalog).where(
         Catalog.organization_id == actor.organization_id, Catalog.kind == 'VEHICLE_TYPE', Catalog.active.is_(True)))]

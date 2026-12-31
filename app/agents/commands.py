@@ -28,13 +28,11 @@ def decide(db, owner, identity, version, approve, key):
         if row is None: raise HTTPException(404, 'Technical report not found.')
         if row.version != version: raise HTTPException(409, 'This report changed. Reload before continuing.')
         if approve:
-            if row.status != 'AWAITING_APPROVAL' or row.action not in {'RETRY_ORDER_AGENT', 'RETRY_MAILBOX'}:
-                raise HTTPException(409, 'This report has no repair awaiting approval.')
-            row.status, row.approved_by = 'APPROVED', owner.id
-        else:
-            if row.status not in {'NEEDS_ADMIN', 'AWAITING_APPROVAL', 'FAILED'}:
-                raise HTTPException(409, 'This report cannot be dismissed while a repair is queued or running.')
-            row.status = 'REJECTED'
+            # The only approvable repairs (Order agent and mailbox retries) were retired with email intake (2026-12-31).
+            raise HTTPException(409, 'This report has no repair awaiting approval.')
+        if row.status not in {'NEEDS_ADMIN', 'AWAITING_APPROVAL', 'FAILED'}:
+            raise HTTPException(409, 'This report cannot be dismissed while a repair is queued or running.')
+        row.status = 'REJECTED'
         row.version += 1; row.updated_at = now()
         audit(db, owner, 'platform_owner.technical_repair_approved' if approve else 'platform_owner.technical_report_dismissed', row.id, row.organization_id)
         db.flush()

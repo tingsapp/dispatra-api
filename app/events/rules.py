@@ -150,7 +150,8 @@ def notes(db, action, entity_id, audience, actor, recipients):
             # A possibly-duplicated order update is harmless; only a definite failure needs attention.
             if action == 'email.unknown': return []
             return to(dispatch(), 'WARNING', 'Order update email not sent', 'A Shipper update email failed. Check Settings → Mailbox.')
-        document = 'draft completion' if delivery and delivery.intake_id else 'quote'
+        document = ('fee invoice' if delivery and delivery.fee_invoice_id else 'carrier invoice' if delivery and delivery.order_id
+            else 'draft completion' if delivery and delivery.intake_id else 'quote')
         if action == 'email.failed':
             return to(dispatch(), 'WARNING', 'Email not sent', f'A {document} email failed. Send it again.')
         return to(dispatch(), 'CRITICAL', 'Email status unknown', f'A {document} email may have sent. Check before resending.')
@@ -166,7 +167,7 @@ def notes(db, action, entity_id, audience, actor, recipients):
     if action == 'intake.failed':
         return to(dispatch(), 'WARNING', 'Order email not processed', 'An email could not be read. See Settings → Mailbox.')
     if action == 'mailbox.failed':
-        return to(dispatch(), 'CRITICAL', 'Order mailbox disconnected', 'Cannot read the order mailbox. Check its settings.')
+        return to(dispatch(), 'CRITICAL', 'Load mailbox disconnected', 'Cannot read the load mailbox. Check its settings.')
     if action == 'dispatch.auto_assigned' and order:
         from app.dispatch.models import DispatchDecision
         decision = db.get(DispatchDecision, entity_id)

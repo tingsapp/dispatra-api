@@ -55,7 +55,7 @@ def test_same_role_contacts_reserved_across_companies(client, setup, kind, field
     original = w[f'{kind}_body']
     body = {**original, 'email': 'unique@example.com', 'phone': '6045550199',
         field: original['email'].upper() if field == 'email' else '+1 ' + original['phone']}
-    body['vehicle_id' if kind == 'driver' else 'rate_card_id'] = None
+    if kind == 'driver': body['vehicle_id'] = None
     path = f'/api/v1/companies/other/{kind}s'
     response = post(client, path, body)
     assert response.status_code == 409, response.text

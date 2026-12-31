@@ -7,9 +7,9 @@ from app.models import User
 from app.routes import DB, OperationKey
 from . import directory, archive
 from .common import record, settings, operational_shipper
-from .models import Catalog, RateCard, Shipper, Driver, Vehicle
-from .schemas import (SettingsView, SettingsUpdate, CatalogCreate, CatalogUpdate, CatalogView,
-    RateCreate, RateUpdate, RateView, ShipperData, ShipperUpdate, ShipperView, DriverData,
+from .models import Catalog, Shipper, Driver, Vehicle
+from .schemas import (SettingsView, SettingsUpdate, CatalogView,
+    ShipperData, ShipperUpdate, ShipperView, DriverData,
     DriverUpdate, DriverView, VehicleData, VehicleUpdate, VehicleView, Version, DirectoryPasswordChange, DirectoryPasswordChanged)
 
 router = APIRouter(prefix='/api/v1/companies/{slug}', tags=['Manual setup'])
@@ -20,6 +20,8 @@ def page(db, model, actor, after, limit, include_archived=False):
     if hasattr(model, 'archived_at') and not include_archived:
         query = query.where(model.archived_at.is_(None))
     if model is Shipper: query = query.where(Shipper.warehouse.is_not(None))  # skip legacy account-only records
+    # Equipment is the only catalogue left; service levels, accessorials and package types were retired (2026-12-31).
+    if model is Catalog: query = query.where(Catalog.kind == 'VEHICLE_TYPE')
     if after: query = query.where(model.id > after)
     return db.scalars(query).all()
 
@@ -34,51 +36,11 @@ def put_settings(slug: str, data: SettingsUpdate, db: DB, idempotency_key: Opera
     return directory.save_settings(db,user,data,idempotency_key)
 
 
-@router.post('/pricing/seed', response_model=dict[str,int])
-def seed(slug: str, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    from .seeding import seed_pricing
-    from .common import command
-    return command(db,user,idempotency_key,'pricing-seed',{},lambda: seed_pricing(db,user))
-
-
 @router.get('/catalog', response_model=list[CatalogView])
 def catalog(slug: str, db: DB, after: UUID | None = None, limit: int = Query(100,ge=1,le=200), user: User = Depends(auth.dispatcher)):
-    return page(db,Catalog,user,after,limit)
-
-
-@router.post('/catalog', response_model=CatalogView, status_code=201)
-def create_catalog(slug: str, data: CatalogCreate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    return directory.save_catalog(db,user,data,idempotency_key)
-
-
-@router.put('/catalog/{identity}', response_model=CatalogView)
-def edit_catalog(slug: str, identity: UUID, data: CatalogUpdate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    return directory.save_catalog(db,user,data,idempotency_key,identity)
-
-
-@router.delete('/catalog/{identity}', response_model=dict)
-def delete_catalog(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    return directory.remove_catalog(db,user,identity,data,idempotency_key)
-
-
-@router.get('/rate-cards', response_model=list[RateView])
-def rates(slug: str, db: DB, after: UUID | None = None, limit: int = Query(100,ge=1,le=200), user: User = Depends(auth.dispatcher)):
-    return page(db,RateCard,user,after,limit)
-
-
-@router.post('/rate-cards', response_model=RateView, status_code=201)
-def create_rate(slug: str, data: RateCreate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    return directory.save_rate(db,user,data,idempotency_key)
-
-
-@router.put('/rate-cards/{identity}', response_model=RateView)
-def edit_rate(slug: str, identity: UUID, data: RateUpdate, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    return directory.save_rate(db,user,data,idempotency_key,identity)
-
-
-@router.post('/rate-cards/{identity}/archive', response_model=dict[str, str | int])
-def archive_rate(slug: str, identity: UUID, data: Version, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
-    return archive.archive_rate(db, user, identity, data, idempotency_key)
+    """The company's equipment: the platform list (copied in on read) plus older company types its trucks still use."""
+    if after is None: directory.platform_codes(db, user)  # copy new platform types in before the first page
+    return directory.company_catalog(db, user, page(db,Catalog,user,after,limit))
 
 
 @router.get('/shippers', response_model=list[ShipperView])
@@ -224,13 +186,19 @@ def carrier_vehicle_types(slug: str, db: DB, user: User = Depends(auth.customer)
 from fastapi.responses import Response
 from . import carrier_documents
 from fastapi import HTTPException
-from .schemas import CarrierDocumentInput, CarrierDocumentView, FeeInvoiceView
+from .schemas import CarrierDocumentInput, CarrierDocumentView, CarrierDocumentRequest, CarrierDocumentRequested, FeeInvoiceView
 
 
 @router.get('/shippers/{identity}/documents', response_model=list[CarrierDocumentView])
 def list_carrier_documents(slug: str, identity: UUID, db: DB, user: User = Depends(auth.dispatcher)):
     """A carrier's paperwork, newest first, without the file bytes."""
     return carrier_documents.list_documents(db,user,identity)
+
+
+@router.post('/shippers/{identity}/documents/request', response_model=CarrierDocumentRequested)
+def request_carrier_documents(slug: str, identity: UUID, data: CarrierDocumentRequest, db: DB, idempotency_key: OperationKey, user: User = Depends(auth.dispatcher)):
+    """Ask the carrier to upload these documents in its portal: a notification, emailed too when it keeps email updates on."""
+    return carrier_documents.request_documents(db,user,identity,data,idempotency_key)
 
 
 @router.post('/shippers/{identity}/documents', response_model=CarrierDocumentView, status_code=201)

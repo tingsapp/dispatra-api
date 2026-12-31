@@ -148,23 +148,22 @@ def test_two_plan_terms_are_exact_public_independent_and_legacy_updates_preserve
     assert cleared.json()['dispatch_currency'] == 'USD'
 
 
-@pytest.mark.parametrize('external', [False, True])
-def test_owner_and_trial_creation_snapshot_the_selected_plan_without_repricing_existing_companies(client, external):
+def test_owner_and_trial_creation_snapshot_the_plan_without_repricing_existing_companies(client):
     login(client)
     body = dict(version=1, monthly_price='99.95', currency='CAD', dispatch_monthly_price='29.90', dispatch_currency='USD')
     assert patch(client, body).status_code == 200
     response = client.post('/api/v1/platform/organizations', json=dict(slug='plan-owner', name='Owner company',
-        admin_login='plan-owner@example.com', password=PASSWORD, tms_workspace=external), headers={'Idempotency-Key':str(uuid4())})
+        admin_login='plan-owner@example.com', password=PASSWORD), headers={'Idempotency-Key':str(uuid4())})
     assert response.status_code == 201, response.text
     owner_id = response.json()['id']
     with TestClient(app, headers=HEADERS) as signup:
         result = signup.post('/api/v1/auth/signup', json=dict(slug='plan-trial', name='Trial company', full_name='Dispatcher',
-            email='plan-trial@example.com', password=PASSWORD, tms_workspace=external), headers={'Idempotency-Key':str(uuid4())})
+            email='plan-trial@example.com', password=PASSWORD), headers={'Idempotency-Key':str(uuid4())})
         assert result.status_code == 201, result.text
         verified = confirm_trial(signup, 'plan-trial@example.com')
         assert verified.status_code == 200
         trial_id = verified.json()['organization']['id']
-    expected = ('29.90', 'USD') if external else ('99.95', 'CAD')
+    expected = ('99.95', 'CAD')
     for ident in [owner_id,trial_id]:
         saved = client.get(f'/api/v1/platform/organizations/{ident}/subscription').json()
         assert (saved['monthly_price'], saved['currency']) == expected

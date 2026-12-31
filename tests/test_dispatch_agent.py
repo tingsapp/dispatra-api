@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from app.main import app
 from app.dispatch import rank, service, worker
-from app.operations.schemas import RateData
 from conftest import login, company, post, HEADERS, owner_engine
 from test_manual_operations import BASE, check, address, booking, new_order, setup  # noqa: F401  (setup is a fixture)
 from timed_service import timed_service
@@ -193,35 +192,6 @@ def test_auto_mode_waits_for_the_scheduled_pickup_day(fleet):
         # Its pickup day arrives; how long ago it was booked does not matter.
         db.execute(text('UPDATE orders SET scheduled_at=now(), created_at=created_at-interval \'3 days\' WHERE id=:id'), {'id':later['id']})
     assert worker.cycle()['ASSIGNED'] == 1
-
-
-ZONE_CARD = RateData(name='Zones', method='ZONE', zones=[{'id': 'c', 'name': 'Central', 'postal_codes': ['V5Y']},
-    {'id': 'n', 'name': 'North', 'postal_codes': ['V7L']}], weight_bands=[{'from_kg': 0, 'to_kg': 99, 'prices': {'c': 20, 'n': 30}}]).model_dump(mode='json')
-
-
-def frozen_card(order, card):
-    """Replace the Order's frozen pricing card (a Zone Rate Card)."""
-    with owner_engine.begin() as db:
-        db.execute(text("UPDATE orders SET pricing=jsonb_set(pricing, '{context,card}', CAST(:card AS jsonb)) WHERE id=:id"),
-            {'id': order['id'], 'card': json.dumps(card)})
-
-
-def test_zones_rank_drivers_all_day_by_pickup_and_drop_off(fleet):
-    w = fleet; client = w['client']
-    central = new_order(w); frozen_card(central, ZONE_CARD)
-    payload = booking(w['shipper']['id'], w['service'], w['type_id'])
-    payload['stops'][0]['address'] = address(city='North Vancouver', postal='V7L 1A1', lat=49.32, lng=-123.07)
-    north = check(post(client, BASE + '/orders', payload), 201); frozen_card(north, ZONE_CARD)
-    # Dana's van parks in V5Y (Central): both zones of a Central → Central Order, one of a North → Central Order.
-    first = check(suggest(client, central))['candidates'][0]
-    assert first['metrics']['zone_fit'] == 'BOTH' and (first['metrics']['pickup_zone'], first['metrics']['dropoff_zones']) == ('Central', ['Central'])
-    assert any('Pickup and drop-off zones are the driver’s zones' in fact for fact in first['facts'])
-    other = next(c for c in check(suggest(client, north))['candidates'] if c['driver_id'] == w['driver']['id'])
-    assert other['metrics']['zone_fit'] == 'ONE' and other['metrics']['pickup_zone'] == 'North'
-    # A fixed-price Order has zones only through the company's Zone Rate Card.
-    with owner_engine.begin() as db: db.execute(text("UPDATE rate_cards SET active=false WHERE data->>'method'='ZONE'"))
-    fixed = new_order(w)
-    assert check(suggest(client, fixed))['candidates'][0]['metrics']['zone_fit'] is None
 
 
 def test_dispatch_mode_values_and_access(fleet):

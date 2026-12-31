@@ -38,20 +38,6 @@ class ConnectResult(BaseModel):
     connector: ConnectorView
     authorization_url: str | None = None
 
-class ReviewItem(BaseModel):
-    kind: str
-    id: str
-    reference: str
-    reasons: list[str]
-    created_at: datetime
-
-class ProviderView(BaseModel):
-    id: str
-    name: str
-    initials: str
-    connected_dispatchers: int
-
-
 class ConnectorTestResult(BaseModel):
     account_id: str
     account: str

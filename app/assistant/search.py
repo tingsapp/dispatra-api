@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import select, func, or_, and_, exists
-from app.operations.models import Order, OrderStop, Driver, Vehicle, Shipper, Settings, Route, DutySession, Location, Issue, Catalog, RateCard
+from app.operations.models import Order, OrderStop, Driver, Vehicle, Shipper, Settings, Route, DutySession, Location, Issue, Catalog
 from .schemas import AssistantReference
 
 LIMIT = 8
@@ -346,7 +346,7 @@ def _entity_diagnostics_context(db, actor, refs, question_text, observed, ui_con
 
 
 def workspace_context(db, actor, refs, question_text, observed, ui_context=None, query=''):
-    """Bounded operational snapshot across orders, fleet, schedule, settings, catalog, integrations, quotes, inbox and diagnostics."""
+    """Bounded operational snapshot across orders, fleet, schedule, settings, catalog, integrations, inbox and diagnostics."""
     from app.operations.reporting import open_attention
     from . import diagnostics, knowledge, records
     org = actor.organization_id
@@ -363,8 +363,7 @@ def workspace_context(db, actor, refs, question_text, observed, ui_context=None,
         for row in rows:
             if row['hidden'] or len(alerts) >= 15: continue
             alerts.append({'order_number': open_orders[order_id].number, 'kind': row['key'].lower(), 'description': row['description'][:140]})
-    requests = knowledge.waiting_requests_detail(db, org, zone)
-    catalog_info = knowledge.catalog_and_rates(db, org)
+    catalog_info = knowledge.equipment(db, org)
     integrations = knowledge.integrations_health(db, org, zone)
     snapshot = {
         'today': briefing.model_dump(),
@@ -373,16 +372,14 @@ def workspace_context(db, actor, refs, question_text, observed, ui_context=None,
         'auto_dispatch': diagnostics.public_company_status(company_status),
         'agents_health': knowledge.public_agents_health(knowledge.agents_health(db, org, observed), zone),
         'fleet_summary': knowledge.fleet_summary(db, org, observed, zone),
-        'needs_attention': {'total_shown': len(alerts), 'items': alerts, 'waiting_requests_count': records.waiting_requests(db, org), 'waiting_requests': requests},
-        'recent_quotes': knowledge.recent_quotes(db, org, observed, zone),
+        'needs_attention': {'total_shown': len(alerts), 'items': alerts},
         'inbox_summary': knowledge.inbox_summary(db, actor, zone),
         'integrations': integrations,
         'config': {
             'dispatch_mode': briefing.dispatch_mode,
             **catalog_info,
             'connectors': integrations.get('connectors', []),
-            'tms_configured': integrations.get('external_tms', {}).get('configured', False),
-            'mailbox_configured': integrations.get('order_mailbox', {}).get('configured', False),
+            'mailbox_configured': integrations.get('company_mailbox', {}).get('configured', False),
         },
     }
     if sel := _selected_label(db, org, ui_context): snapshot['selected_on_monitor'] = sel

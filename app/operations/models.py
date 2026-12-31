@@ -36,6 +36,20 @@ class Catalog(TenantRecord, Base):
     data: Mapped[dict] = mapped_column(JSONB)
 
 
+class EquipmentType(Base):
+    """One platform equipment type (Dry van, Reefer…), managed by the platform owner. Companies get a `catalog_entries`
+    VEHICLE_TYPE copy with the same `code` (`app.platform.equipment.sync`), which their trucks reference."""
+    __tablename__ = 'equipment_types'
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    code: Mapped[str] = mapped_column(String(60), unique=True)
+    position: Mapped[int] = mapped_column(default=0)
+    active: Mapped[bool] = mapped_column(default=True)
+    data: Mapped[dict] = mapped_column(JSONB)
+    version: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
 class RateCard(TenantRecord, Base):
     __tablename__ = 'rate_cards'
     __table_args__ = (UniqueConstraint('organization_id', 'id'), UniqueConstraint('organization_id', 'code'))
@@ -280,14 +294,24 @@ class EmailDelivery(TenantRecord, Base):
         ForeignKeyConstraint(['organization_id', 'quote_id'], ['quotes.organization_id', 'quotes.id']),
         ForeignKeyConstraint(['organization_id', 'notification_id'], ['notifications.organization_id', 'notifications.id']),
         ForeignKeyConstraint(['organization_id', 'intake_id'], ['email_intakes.organization_id', 'email_intakes.id']),
-        CheckConstraint('num_nonnulls(quote_id, notification_id, intake_id) = 1', name='email_delivery_source'),
+        ForeignKeyConstraint(['organization_id', 'order_id'], ['orders.organization_id', 'orders.id'], ondelete='CASCADE'),
+        ForeignKeyConstraint(['organization_id', 'fee_invoice_id'], ['fee_invoices.organization_id', 'fee_invoices.id'], ondelete='CASCADE', name='email_delivery_fee_invoice'),
+        CheckConstraint('num_nonnulls(quote_id, notification_id, intake_id, order_id, fee_invoice_id) = 1', name='email_delivery_source'),
         CheckConstraint("status IN ('PENDING','SENDING','SENT','FAILED','UNKNOWN')", name='email_delivery_status'))
     quote_id: Mapped[UUID | None]
     intake_id: Mapped[UUID | None]
     # An order-update email to a Shipper, copied from their inbox notification.
     notification_id: Mapped[UUID | None]
-    requested_by: Mapped[UUID] = mapped_column(ForeignKey('users.id'))
+    # A carrier's invoice to the broker or factoring company for one load (0089).
+    order_id: Mapped[UUID | None]
+    # A carrier's weekly dispatch fee invoice, with its PDF (0090).
+    fee_invoice_id: Mapped[UUID | None]
+    # NULL when sent automatically (the company's automatic sending, not a person).
+    requested_by: Mapped[UUID | None] = mapped_column(ForeignKey('users.id'))
     recipient: Mapped[str] = mapped_column(String(254))
+    cc: Mapped[str] = mapped_column(String(254), default='', server_default='')
+    # [{file_name, media_type, content}] with base64 content, frozen when the email is queued.
+    attachments: Mapped[list] = mapped_column(JSONB, default=list, server_default='[]')
     subject: Mapped[str] = mapped_column(String(300))
     body_text: Mapped[str] = mapped_column(Text)
     body_html: Mapped[str] = mapped_column(Text)
@@ -345,3 +369,18 @@ class CarrierDocument(TenantRecord, Base):
     digest: Mapped[str] = mapped_column(String(64))
     content: Mapped[str] = mapped_column(Text)
     expires_on: Mapped[date | None] = mapped_column(Date)
+
+
+class LoadPaper(TenantRecord, Base):
+    """A freight load's rate con, BOL or POD file: one per kind, uploading again replaces it. Bounded base64 under order RLS."""
+    __tablename__ = 'load_papers'
+    __table_args__ = (UniqueConstraint('organization_id', 'id'), UniqueConstraint('organization_id', 'order_id', 'kind', name='load_papers_one_per_kind'),
+        CheckConstraint("kind IN ('rate_con','bol','pod')", name='load_papers_kind'),
+        ForeignKeyConstraint(['organization_id', 'order_id'], ['orders.organization_id', 'orders.id'], ondelete='CASCADE'))
+    order_id: Mapped[UUID]
+    kind: Mapped[str] = mapped_column(String(20))
+    file_name: Mapped[str] = mapped_column(String(200))
+    media_type: Mapped[str] = mapped_column(String(80))
+    size: Mapped[int]
+    digest: Mapped[str] = mapped_column(String(64))
+    content: Mapped[str] = mapped_column(Text)

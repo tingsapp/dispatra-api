@@ -49,18 +49,3 @@ def watch(minutes_at_stop, rule=None, method='DISTANCE'):
     visit = SimpleNamespace(id=visit_id, stop_id=stop_id, status='PENDING', arrived_at=AT - timedelta(minutes=minutes_at_stop))
     stop = SimpleNamespace(id=stop_id, order_id=order.id, kind='PICKUP', data={'service_minutes': 20})
     return [s['kind'] for s in evaluate(order, route, [visit], {stop_id: stop}, None, AT)], evaluate(order, route, [visit], {stop_id: stop}, None, AT)
-
-
-def test_dispatch_hears_when_free_time_ends_once_per_visit():
-    assert watch(25)[0] == ['STOP_OVERRUN']
-    kinds, signals = watch(31)
-    assert kinds == ['STOP_OVERRUN', 'EXTRA_TIME_STARTED']
-    started = signals[1]
-    assert started['description'] == 'Free time (30 min) ended at the pickup; Extra time now applies.'
-    assert started['certainty'] == 'OBSERVED' and started['fingerprint'].startswith('extra-time:')
-
-
-def test_no_extra_time_signal_when_the_order_is_not_charged():
-    assert watch(90, {'extra_time_minutes': 30, 'extra_time_amount': '0'})[0] == ['STOP_OVERRUN']
-    assert watch(90, {})[0] == ['STOP_OVERRUN']
-    assert watch(90, method='IMPORTED')[0] == ['STOP_OVERRUN']

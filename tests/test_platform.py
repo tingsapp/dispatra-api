@@ -83,7 +83,7 @@ def test_company_search_detail_edit_and_audit(client, companies):
     assert check(client.get('/api/v1/auth/me'))['organization']['name'] == 'Acme Logistics'
 
 
-def test_new_company_includes_imported_price_and_seed_preserves_edits(client):
+def test_new_company_gets_the_equipment_list_and_no_rate_cards(client):
     login(client)
     key = str(uuid4())
     body = dict(name='Acme', slug='acme', admin_login='dispatcher', password=PASSWORD)
@@ -91,20 +91,9 @@ def test_new_company_includes_imported_price_and_seed_preserves_edits(client):
     assert check(post(client, ROOT, body, key), 201)['id'] == created['id']
     login(client, 'dispatch', 'acme', 'dispatcher')
     base = '/api/v1/companies/acme'
-    rates = check(client.get(base + '/rate-cards'))
-    assert {r['data']['method'] for r in rates if r['active']} == {'BASE_PLUS_DISTANCE', 'FIXED', 'ZONE', 'HOURLY', 'IMPORTED'}
-    imported, = [r for r in rates if r['data']['method'] == 'IMPORTED']
-    assert imported['data']['name'] == 'Imported price' and imported['active'] and not imported['is_default']
-    assert all(not imported['data'][flag] for flag in ('apply_fuel', 'apply_service', 'apply_vehicle', 'apply_accessorials'))
-    assert next(r for r in rates if r['is_default'])['data']['method'] == 'ZONE'
-    edited = check(client.put(base + '/rate-cards/' + imported['id'], json={
-        'version': imported['version'], 'active': False, 'is_default': False,
-        'data': {**imported['data'], 'name': 'Custom TMS terms'},
-    }, headers={'Idempotency-Key': str(uuid4())}))
-    assert check(post(client, base + '/pricing/seed', {}))['created'] == 0
-    assert check(post(client, base + '/pricing/seed', {}))['created'] == 0
-    imported_cards = [r for r in check(client.get(base + '/rate-cards')) if r['data']['method'] == 'IMPORTED']
-    assert imported_cards == [edited]
+    assert client.get(base + '/rate-cards').status_code == 404
+    catalog = check(client.get(base + '/catalog'))
+    assert catalog and {row['kind'] for row in catalog} == {'VEHICLE_TYPE'}
 
 
 def test_dispatcher_lifecycle_reset_revoke_and_single_account_guard(client, companies):

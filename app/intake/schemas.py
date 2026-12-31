@@ -1,13 +1,10 @@
 from datetime import datetime
 from typing import Annotated, Literal
-from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 from app.schemas import Input
-from app.operations.schemas import Booking
 
 Host = Annotated[str, Field(min_length=3, max_length=253, pattern=r'^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$')]
 Password = Annotated[str, Field(min_length=1, max_length=500)]
-Status = Literal['RECEIVED', 'ORDER_CREATED', 'NEEDS_REVIEW', 'UNKNOWN_SENDER', 'NOT_AN_ORDER', 'FAILED', 'DISCARDED']
 
 
 class MailboxCheck(Input):
@@ -46,13 +43,6 @@ class MailboxView(BaseModel):
     version: int
 
 
-class IntakeImport(Input):
-    """A CSV or XLSX of orders uploaded by the dispatcher for one Shipper; at most 4 MB decoded."""
-    shipper_id: UUID
-    filename: Annotated[str, Field(min_length=1, max_length=255)]
-    content_base64: Annotated[str, Field(min_length=4, max_length=5_400_000)]
-
-
 class MailboxSignIn(BaseModel):
     authorization_url: str
 
@@ -60,46 +50,3 @@ class MailboxSignIn(BaseModel):
 class MailboxCheckResult(BaseModel):
     ok: bool
     error: str | None = None
-
-
-class IntakeView(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: UUID
-    version: int
-    received_at: datetime
-    from_address: str
-    from_name: str
-    subject: str
-    status: Status
-    sender_verified: bool
-    shipper_id: UUID | None
-    shipper_name: str | None = None
-    summary: str
-    missing: list[str]
-    order_id: UUID | None
-    order_number: str | None = None
-    reply_to_order_id: UUID | None = None
-    reply_order_number: str | None = None
-    # CANCEL or CHANGE when the email asks dispatch to cancel or change `reply_to_order_id`.
-    reply_intent: str | None = None
-    error_code: str | None
-    completion_requested_at: datetime | None = None
-    completion_submitted_at: datetime | None = None
-    draft: dict | None = Field(description='Booking body the Order agent built; incomplete values are null')
-
-
-class IntakeDetail(IntakeView):
-    body: str
-    extraction: dict | None
-
-
-class IntakeVersion(Input):
-    version: int = Field(ge=1)
-
-
-class IntakeShipper(IntakeVersion):
-    shipper_id: UUID
-
-
-class IntakeOrder(IntakeVersion):
-    booking: Booking
