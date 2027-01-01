@@ -1,3 +1,6 @@
+2027-01-01 Load boards connect by signing in: POST connectors/{provider}/sign-in returns the board's OAuth page (PKCE S256; the verifier rides sealed inside state, 10 min, bound to company, person, provider and version; nothing stored); POST …/sign-in/finish trades the code and saves the token like an API key. ConnectorView.sign_in. TESTBOARD_URL (default https://test-loadboard-pied.vercel.app).
+Checks: unittest test_board_sign_in_unit 5 OK, test_load_board_unit 7 OK. Not run against the hosted board (its sign-in deploy is blocked on Vercel). Not released.
+
 Published 2027-01-01T15:49Z as load_board_20270101: API bcb262c and web 69bb891 over API 88ca7b3 / web 4cf947b; migration 0090 → 0091_board_loads (schema only, record counts unchanged; testboard provider enabled, board_loads empty). Live branding files and sitemap kept from the live build.
 Checks: live API files matched 88ca7b3 before release; server unit gate live 207 / candidate 214 passed; deploy checks (ready, OpenAPI load-board route, bundle markers, availability) passed; all 10 services active, no API errors; server reaches test-loadboard.vercel.app. Backup /var/backups/dispatra/load-board-20270101T154843Z. Release folder work/load-board-release-20270101.
 

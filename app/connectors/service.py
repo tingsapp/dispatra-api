@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import time
 from urllib.parse import urlsplit
 from fastapi import HTTPException
 from app.intake import vault
@@ -44,6 +45,7 @@ def view(db,provider,row=None):
         ready=True,status=status,paused=paused,account=row.account_label if row else None,version=row.version if row else None,
         last_sync_at=row.last_sync_at if row else None,
         message='Synchronization is paused by the administrator.' if paused else MESSAGES.get(provider) if status == 'CONNECTED' else None,
+        sign_in=hasattr(MODULES.get(provider),'authorization_url'),
         credential_fields=[{'key':key,'label':label,'secret':secret} for key,label,secret in info.credential_fields])
 
 def origin():
@@ -58,6 +60,24 @@ def guard(row,version):
     if (row.version if row else None)!=version:raise HTTPException(409,'Connection changed. Reload before continuing.')
     if row and row.lease:raise HTTPException(409,'Synchronization is running. Try again after it finishes.')
 
+def _save(db,user,provider,credentials,version):
+    """Check the account behind credentials and store them sealed; returns the connect result. Runs inside command()."""
+    info=require_provider(provider)
+    row=get(db,user,provider,True);guard(row,version)
+    if row and row.paused:raise HTTPException(409,'Synchronization is paused by the administrator.')
+    account,label=identity(provider,credentials)
+    if row and row.status != 'DISCONNECTED' and row.account_id and row.account_id != account:
+        raise HTTPException(409, other_account(info))
+    if row is None:
+        row=Connection(organization_id=user.organization_id,provider=provider,summary={},version=0)
+        db.add(row)
+    row.credentials=vault.seal(json.dumps(credentials));row.profile_revision=MODULES[provider].REVISION
+    row.account_id=account;row.account_label=label
+    row.status='CONNECTED';row.last_error=None;row.next_attempt_at=None;row.version+=1
+    db.flush()
+    audit(db,user,'connector.connection_requested',row.id,user.organization_id);db.flush()
+    return {'connector':view(db,provider,row).model_dump(mode='json'),'authorization_url':None}
+
 def begin(db,user,slug,provider,data,key):
     info=require_provider(provider)
     if not availability.enabled(db,provider,lock=True): raise HTTPException(409, 'This connector is paused.')
@@ -66,22 +86,41 @@ def begin(db,user,slug,provider,data,key):
         raise HTTPException(422,'Enter the connection credentials.')
     # Bound retries to exact credential bytes without persisting those bytes in operation results.
     digest=hashlib.sha256(json.dumps(credentials,sort_keys=True).encode()).hexdigest()
+    return command(db,user,key,'connector-connect:'+provider,{'version':data.version,'credential_digest':digest},lambda: _save(db,user,provider,credentials,data.version))
+
+SIGN_IN_SECONDS=600
+
+def redirect_uri(slug):
+    return f'{origin()}/{slug}/integrations'
+
+def sign_in(db,user,slug,provider,version):
+    """The board's sign-in page address. The PKCE verifier travels inside `state`, sealed with the server key, so nothing
+    is stored until the person comes back; state is bound to this company, person, provider and connection version."""
+    require_provider(provider)
+    module=MODULES[provider]
+    if not hasattr(module,'authorization_url'): raise HTTPException(404,'This connector does not offer sign-in.')
+    if not availability.enabled(db,provider): raise HTTPException(409,'This connector is paused.')
+    row=get(db,user,provider);guard(row,version)
+    if row and row.paused: raise HTTPException(409,'Synchronization is paused by the administrator.')
+    root=module.default_url();redirect=redirect_uri(slug);verifier,challenge=module.pkce()
+    state=vault.seal(json.dumps({'o':str(user.organization_id),'u':str(user.id),'p':provider,'v':version,'b':root,'r':redirect,'k':verifier,'e':int(time.time())+SIGN_IN_SECONDS}))
+    return {'authorization_url':module.authorization_url(root,redirect,state,challenge)}
+
+def finish_sign_in(db,user,slug,provider,data,key):
+    require_provider(provider)
+    module=MODULES[provider]
+    if not hasattr(module,'exchange'): raise HTTPException(404,'This connector does not offer sign-in.')
+    if not availability.enabled(db,provider,lock=True): raise HTTPException(409,'This connector is paused.')
+    try: saved=json.loads(vault.unseal(data.state,'sign-in'))
+    except HTTPException: raise HTTPException(400,'This sign-in is not valid. Try connecting again.') from None
+    if (saved.get('o'),saved.get('u'),saved.get('p'))!=(str(user.organization_id),str(user.id),provider) or saved.get('r')!=redirect_uri(slug):
+        raise HTTPException(400,'This sign-in was started by someone else. Try connecting again.')
+    if int(saved.get('e',0))<time.time(): raise HTTPException(400,'The sign-in took too long. Try connecting again.')
+    digest=hashlib.sha256(data.code.encode()).hexdigest()
     def run():
-        row=get(db,user,provider,True);guard(row,data.version)
-        if row and row.paused:raise HTTPException(409,'Synchronization is paused by the administrator.')
-        account,label=identity(provider,credentials)
-        if row and row.status != 'DISCONNECTED' and row.account_id and row.account_id != account:
-            raise HTTPException(409, other_account(info))
-        if row is None:
-            row=Connection(organization_id=user.organization_id,provider=provider,summary={},version=0)
-            db.add(row)
-        row.credentials=vault.seal(json.dumps(credentials));row.profile_revision=MODULES[provider].REVISION
-        row.account_id=account;row.account_label=label
-        row.status='CONNECTED';row.last_error=None;row.next_attempt_at=None;row.version+=1
-        db.flush()
-        audit(db,user,'connector.connection_requested',row.id,user.organization_id);db.flush()
-        return {'connector':view(db,provider,row).model_dump(mode='json'),'authorization_url':None}
-    return command(db,user,key,'connector-connect:'+provider,{'version':data.version,'credential_digest':digest},run)
+        token=module.exchange(saved['b'],data.code,saved['r'],saved['k'])
+        return _save(db,user,provider,{'base_url':saved['b'],'api_key':token},saved['v'])
+    return command(db,user,key,'connector-sign-in:'+provider,{'version':saved['v'],'code_digest':digest},run)
 
 def action(db,user,provider,data,key,disconnect=False):
     info=require_provider(provider)

@@ -24,6 +24,7 @@ class ConnectorView(BaseModel):
     message: str | None = None
     imported: int = 0
     review_count: int = 0
+    sign_in: bool = False
     credential_fields: list[CredentialField] = Field(default_factory=list)
 
 class ConnectInput(BaseModel):
@@ -42,3 +43,15 @@ class ConnectResult(BaseModel):
 class ConnectorTestResult(BaseModel):
     account_id: str
     account: str
+
+class SignInStart(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    version: int | None = Field(default=None, ge=1)
+
+class SignInUrl(BaseModel):
+    authorization_url: str
+
+class SignInFinish(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    code: str = Field(min_length=1, max_length=4096, pattern=r'^[A-Za-z0-9._~-]+$')
+    state: str = Field(min_length=1, max_length=4096, pattern=r'^[A-Za-z0-9_=-]+$')

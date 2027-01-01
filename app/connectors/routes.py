@@ -6,7 +6,7 @@ from app.routes import DB, OperationKey
 from app.security import rate_limit
 from . import service
 from .catalog import PROVIDERS
-from .schemas import ConnectorTestResult, ConnectInput, ConnectResult, ConnectorAction, ConnectorView
+from .schemas import ConnectorTestResult, ConnectInput, ConnectResult, ConnectorAction, ConnectorView, SignInFinish, SignInStart, SignInUrl
 
 router=APIRouter(prefix='/api/v1/companies/{slug}/integrations/connectors',tags=['Connectors'])
 Dispatcher=Annotated[User,Depends(auth.dispatcher)]
@@ -34,6 +34,16 @@ def test_connection(slug:str,provider:str,data:ConnectInput,db:DB,user:Dispatche
 def connect(slug:str,provider:str,data:ConnectInput,db:DB,key:OperationKey,user:Dispatcher):
     rate_limit(f'connector-connect:{user.id}',20)
     return service.begin(db,user,slug,provider,data,key)
+
+@router.post('/{provider}/sign-in',response_model=SignInUrl)
+def sign_in(slug:str,provider:str,data:SignInStart,db:DB,user:Dispatcher):
+    rate_limit(f'connector-sign-in:{user.id}',20)
+    return service.sign_in(db,user,slug,provider,data.version)
+
+@router.post('/{provider}/sign-in/finish',response_model=ConnectResult)
+def finish_sign_in(slug:str,provider:str,data:SignInFinish,db:DB,key:OperationKey,user:Dispatcher):
+    rate_limit(f'connector-connect:{user.id}',20)
+    return service.finish_sign_in(db,user,slug,provider,data,key)
 
 @router.post('/{provider}/sync',response_model=ConnectorView)
 def sync(slug:str,provider:str,data:ConnectorAction,db:DB,key:OperationKey,user:Dispatcher):

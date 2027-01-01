@@ -1,7 +1,11 @@
 """Test Load Board access: account check and load search. The board's address is entered by the dispatcher; requests go
 only over HTTPS to a public host (`app.integrations.client`). Loads come back normalized for `app.loadboard`."""
+import base64
+import hashlib
+import os
+import secrets
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from fastapi import HTTPException
 from app.integrations import client
 
@@ -15,6 +19,39 @@ def base_url(value):
     if parts.scheme != 'https' or not parts.hostname or parts.query or parts.fragment or parts.username or parts.password or len(text) > 200:
         raise HTTPException(422, 'Enter the board address as https://… without a path ending, for example https://test-loadboard.vercel.app.')
     return text
+
+
+# Sign-in (OAuth 2.0 code flow with PKCE): the board's own page asks the person to allow Dispatra, then returns a code
+# that the API trades for an access token. The token is then used exactly like an API key.
+CLIENT_ID = 'dispatra'
+
+
+def default_url():
+    return base_url(os.environ.get('TESTBOARD_URL', 'https://test-loadboard-pied.vercel.app'))
+
+
+def pkce():
+    verifier = secrets.token_urlsafe(48)
+    return verifier, base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+
+
+def authorization_url(root, redirect_uri, state, challenge):
+    return f"{root}/api/oauth/authorize?" + urlencode({'response_type': 'code', 'client_id': CLIENT_ID, 'redirect_uri': redirect_uri,
+        'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'})
+
+
+def exchange(root, code, redirect_uri, verifier):
+    """The access token for a sign-in code, or HTTPException with a plain message."""
+    try:
+        result = client.request('POST', client.url(root, '/api/oauth/token'), {}, {'grant_type': 'authorization_code', 'code': code,
+            'redirect_uri': redirect_uri, 'client_id': CLIENT_ID, 'code_verifier': verifier})
+    except client.TmsError as failure:
+        raise HTTPException(400, 'The board did not accept this sign-in. Try connecting again.' if failure.code in ('REQUEST_REJECTED', 'UNAUTHORIZED', 'FORBIDDEN')
+            else MESSAGES.get(failure.code, 'Could not reach the board. Please try again.')) from None
+    token = result.get('access_token') if isinstance(result, dict) else None
+    if not isinstance(token, str) or not token or len(token) > 512 or any(c.isspace() for c in token):
+        raise HTTPException(400, 'The board returned an unexpected sign-in response. The connection was not saved.')
+    return token
 
 
 def _key(credentials):
