@@ -1,3 +1,6 @@
+Published 2027-01-01T15:49Z as load_board_20270101: API bcb262c and web 69bb891 over API 88ca7b3 / web 4cf947b; migration 0090 → 0091_board_loads (schema only, record counts unchanged; testboard provider enabled, board_loads empty). Live branding files and sitemap kept from the live build.
+Checks: live API files matched 88ca7b3 before release; server unit gate live 207 / candidate 214 passed; deploy checks (ready, OpenAPI load-board route, bundle markers, availability) passed; all 10 services active, no API errors; server reaches test-loadboard.vercel.app. Backup /var/backups/dispatra/load-board-20270101T154843Z. Release folder work/load-board-release-20270101.
+
 2027-01-01 Load board drafts: Test Load Board connector (`app/connectors/testboard.py`, board address + key), `board_loads` (migration 0091, run locally), `app/loadboard` search on read every 5 min + refresh + dismiss, dispatcher notification; openapi.json regenerated (additive). The board itself is a separate app: github.com/tingsapp/test-loadboard, hosted at https://test-loadboard.vercel.app.
 Checks: tests/unit/test_load_board_unit.py 7 + test_eld_hours OK; connect → search (5 drafts, no duplicates) → dismiss → disconnect run on demo data against the hosted board and rolled back. test_samsara.py and a PostgreSQL RLS test for board_loads not run (no test DB). Not released.
 
