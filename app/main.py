@@ -164,3 +164,5 @@ from .assistant.public import router as public_assistant_router
 app.include_router(public_assistant_router)
 from .agents.availability import router as availability_router
 app.include_router(availability_router)
+from .loadboard.routes import router as load_board_router
+app.include_router(load_board_router)

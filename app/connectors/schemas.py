@@ -14,6 +14,7 @@ class ConnectorView(BaseModel):
     initials: str
     description: str
     auth: Literal['oauth', 'bearer', 'api_key', 'session', 'client_credentials', 'request_setup']
+    kind: Literal['eld', 'load_board'] = 'eld'
     ready: bool
     status: Literal['ACTIVATION_REQUIRED','NOT_CONNECTED','CONNECTING','CONNECTED','SYNCING','RECONNECT_REQUIRED','SYNC_FAILED','DISCONNECTED','PAUSED']
     paused: bool = False

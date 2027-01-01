@@ -1,4 +1,4 @@
-"""Transactional connection state for the Samsara account link; public projections never include secrets."""
+"""Transactional connection state for account links (Samsara ELD, load boards); public projections never include secrets."""
 import hashlib
 import json
 import os
@@ -10,7 +10,20 @@ from app.services import audit
 from .catalog import BY_ID
 from .models import Connection
 from .schemas import ConnectorView
-from . import availability, samsara
+from . import availability, samsara, testboard
+
+# Each provider module offers identity(credentials) -> (account id, account label) and REVISION.
+MODULES = {'samsara': samsara, 'testboard': testboard}
+MESSAGES = {'samsara': 'Connected. Drivers’ hours of service are checked when matching loads, by driver name.',
+    'testboard': 'Connected. Loads near your trucks appear on the Monitor as drafts.'}
+
+
+def identity(provider, credentials):
+    return MODULES[provider].identity(credentials)
+
+
+def other_account(info):
+    return f'These credentials are for another {info.name} account. Disconnect first.'
 
 
 def require_provider(provider):
@@ -27,10 +40,10 @@ def view(db,provider,row=None):
     status=row.status if row else 'NOT_CONNECTED'
     paused=bool(row and row.paused) or not availability.enabled(db,provider)
     if paused: status='PAUSED'
-    return ConnectorView(id=provider,name=info.name,initials=info.initials,description=info.description,auth=info.auth,
+    return ConnectorView(id=provider,name=info.name,initials=info.initials,description=info.description,auth=info.auth,kind=info.kind,
         ready=True,status=status,paused=paused,account=row.account_label if row else None,version=row.version if row else None,
         last_sync_at=row.last_sync_at if row else None,
-        message='Synchronization is paused by the administrator.' if paused else 'Connected. Drivers’ hours of service are checked when matching loads, by driver name.' if status == 'CONNECTED' else None,
+        message='Synchronization is paused by the administrator.' if paused else MESSAGES.get(provider) if status == 'CONNECTED' else None,
         credential_fields=[{'key':key,'label':label,'secret':secret} for key,label,secret in info.credential_fields])
 
 def origin():
@@ -56,13 +69,13 @@ def begin(db,user,slug,provider,data,key):
     def run():
         row=get(db,user,provider,True);guard(row,data.version)
         if row and row.paused:raise HTTPException(409,'Synchronization is paused by the administrator.')
-        account,label=samsara.identity(credentials)
+        account,label=identity(provider,credentials)
         if row and row.status != 'DISCONNECTED' and row.account_id and row.account_id != account:
-            raise HTTPException(409, 'This token is for another Samsara account. Disconnect first.')
+            raise HTTPException(409, other_account(info))
         if row is None:
             row=Connection(organization_id=user.organization_id,provider=provider,summary={},version=0)
             db.add(row)
-        row.credentials=vault.seal(json.dumps(credentials));row.profile_revision=samsara.REVISION
+        row.credentials=vault.seal(json.dumps(credentials));row.profile_revision=MODULES[provider].REVISION
         row.account_id=account;row.account_label=label
         row.status='CONNECTED';row.last_error=None;row.next_attempt_at=None;row.version+=1
         db.flush()
@@ -71,7 +84,7 @@ def begin(db,user,slug,provider,data,key):
     return command(db,user,key,'connector-connect:'+provider,{'version':data.version,'credential_digest':digest},run)
 
 def action(db,user,provider,data,key,disconnect=False):
-    require_provider(provider)
+    info=require_provider(provider)
     def run():
         row=get(db,user,provider,True)
         if row is None:raise HTTPException(404,'Connection not found.')
@@ -82,8 +95,8 @@ def action(db,user,provider,data,key,disconnect=False):
             if row.paused or not availability.enabled(db,provider,lock=True): raise HTTPException(409, 'This connector is paused.')
             if not row.credentials: raise HTTPException(409, 'Reconnect before testing.')
             try:
-                account,label=samsara.identity(json.loads(vault.unseal(row.credentials,'connector credentials')))
-                if account != row.account_id: raise HTTPException(409, 'The Samsara account changed. Reconnect to continue.')
+                account,label=identity(provider,json.loads(vault.unseal(row.credentials,'connector credentials')))
+                if account != row.account_id: raise HTTPException(409, f'The {info.name} account changed. Reconnect to continue.')
                 row.account_label=label;row.status='CONNECTED';row.last_error=None
             except HTTPException:
                 row.status='RECONNECT_REQUIRED';row.last_error='UNAUTHORIZED'

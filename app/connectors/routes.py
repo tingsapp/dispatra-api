@@ -18,16 +18,16 @@ def list_connectors(slug:str,db:DB,user:Dispatcher):
 @router.post('/{provider}/test',response_model=ConnectorTestResult)
 def test_connection(slug:str,provider:str,data:ConnectInput,db:DB,user:Dispatcher):
     from fastapi import HTTPException
-    from . import availability, samsara
+    from . import availability
     rate_limit(f'connector-test:{user.id}',20)
-    service.require_provider(provider)
+    info=service.require_provider(provider)
     if not availability.enabled(db,provider,lock=True): raise HTTPException(409,'This connector is paused.')
     row=service.get(db,user,provider)
     if row and row.paused: raise HTTPException(409,'This connector is paused.')
     service.guard(row,data.version)
-    account,label=samsara.identity({name:value.get_secret_value() for name,value in data.credentials.items()})
+    account,label=service.identity(provider,{name:value.get_secret_value() for name,value in data.credentials.items()})
     if row and row.status != 'DISCONNECTED' and row.account_id and row.account_id != account:
-        raise HTTPException(409,'This token is for another Samsara account. Disconnect first.')
+        raise HTTPException(409,service.other_account(info))
     return {'account_id':account,'account':label}
 
 @router.post('/{provider}/connect',response_model=ConnectResult)
