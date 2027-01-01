@@ -1,3 +1,6 @@
+Published 2027-01-01T16:52Z as board_sign_in_20270101: API cf600d7 and web 4c8a6c3 over API bcb262c / web 69bb891; no migration (0091_board_loads, record counts unchanged). Live branding files and sitemap kept from the live build.
+Checks: live API files matched bcb262c before release; server unit gate live 214 / candidate 219 passed; deploy checks (ready, OpenAPI sign-in route, bundle markers and Load board styles, availability) passed; all 10 services and Caddy active, no API errors; sign-in route refuses calls without login (403); the hosted board accepts https://dispatra.com/<slug>/integrations as the return address. Not tried: the sign-in pop-up in a signed-in browser. Backup /var/backups/dispatra/board-sign-in-20270101T165114Z. Release folder work/board-sign-in-release-20270101.
+
 2027-01-01 Load boards connect by signing in: POST connectors/{provider}/sign-in returns the board's OAuth page (PKCE S256; the verifier rides sealed inside state, 10 min, bound to company, person, provider and version; nothing stored); POST …/sign-in/finish trades the code and saves the token like an API key. ConnectorView.sign_in. TESTBOARD_URL (default https://test-loadboard-pied.vercel.app).
 Checks: unittest test_board_sign_in_unit 5 OK, test_load_board_unit 7 OK. Not run against the hosted board (its sign-in deploy is blocked on Vercel). Not released.
 
